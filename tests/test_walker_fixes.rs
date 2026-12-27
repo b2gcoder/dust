@@ -176,3 +176,16 @@ fn test_overlapping_roots_spelled_differently() {
         assert_eq!(v["size"], alone["size"], "{args:?}: {v}");
     }
 }
+
+#[test]
+fn test_header_names_only_scanned_roots() {
+    let dir = TempDir::new().unwrap();
+    let a = dir.path().join("A");
+    fs::create_dir_all(a.join("sub")).unwrap();
+    fs::write(a.join("sub").join("f"), vec![1u8; 10_000]).unwrap();
+
+    let (out, _) = run_in(&a, &[".", "sub"]);
+    let header = out.lines().next().unwrap();
+    // `sub` is inside `.`, so only `.` is scanned and named.
+    assert!(header.starts_with("path . "), "{header}");
+}

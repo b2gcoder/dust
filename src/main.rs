@@ -223,6 +223,13 @@ fn main() {
     };
 
     let simplified_dirs = simplify_dir_names(&target_dirs);
+    // The header names only the roots that are scanned: an operand inside
+    // another one (`. sub`) is folded into it
+    let header_dirs: Vec<String> = target_dirs
+        .iter()
+        .filter(|d| simplified_dirs.contains(&utils::normalize_path(d)))
+        .cloned()
+        .collect();
 
     let ignored_full_path: HashSet<PathBuf> = ignore_directories
         .into_iter()
@@ -338,7 +345,7 @@ fn main() {
                 walk_data.by_filecount,
                 is_colors,
                 terminal_width,
-                &target_dirs,
+                &header_dirs,
             )
         }
         if any_not_found {
