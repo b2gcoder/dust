@@ -1425,8 +1425,23 @@ mod tests {
     // loop, hidden and non-UTF-8 names, an empty directory, and directories
     // we can't read (no permissions at all, or read but no search) partway
     // down.
+    // Gives the locked directories their permissions back on drop, even if
+    // the test panics, so the temp dir can be removed.
     #[cfg(all(test, target_os = "linux"))]
-    fn build_mixed_tree(root: &Path) -> Vec<PathBuf> {
+    struct Unlock(Vec<PathBuf>);
+
+    #[cfg(all(test, target_os = "linux"))]
+    impl Drop for Unlock {
+        fn drop(&mut self) {
+            use std::os::unix::fs::PermissionsExt;
+            for dir in &self.0 {
+                let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755));
+            }
+        }
+    }
+
+    #[cfg(all(test, target_os = "linux"))]
+    fn build_mixed_tree(root: &Path) -> Unlock {
         use std::ffi::OsStr;
         use std::os::unix::ffi::OsStrExt;
         use std::os::unix::fs::{PermissionsExt, symlink};
@@ -1454,9 +1469,10 @@ mod tests {
         let no_search = a.join("b/no-search");
         mk(&no_search.join("sub"));
         std::fs::write(no_search.join("f"), "y").unwrap();
+        let unlock = Unlock(vec![locked.clone(), no_search.clone()]);
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
         std::fs::set_permissions(&no_search, std::fs::Permissions::from_mode(0o644)).unwrap();
-        vec![locked, no_search]
+        unlock
     }
 
     #[cfg(all(test, target_os = "linux"))]
@@ -1478,12 +1494,10 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn test_fd_walker_matches_std_walker() {
-        use std::os::unix::fs::PermissionsExt;
-
         let tmp = tempfile::tempdir().unwrap();
         let locked = build_mixed_tree(tmp.path());
         // Root (or a filesystem ignoring modes) can read the locked dirs.
-        let modes_apply = std::fs::read_dir(&locked[0]).is_err();
+        let modes_apply = std::fs::read_dir(&locked.0[0]).is_err();
 
         type Setup = fn(&mut WalkData);
         let setups: [(&str, Setup); 7] = [
@@ -1544,9 +1558,7 @@ mod tests {
             }
         }
 
-        for dir in locked {
-            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        drop(locked);
     }
 
     // A file root, a missing root and a symlink root go through the fd
