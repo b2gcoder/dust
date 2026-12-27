@@ -4,6 +4,8 @@ complete -c dust -l config -d 'Specify a config file to use' -r -F
 complete -c dust -s n -l number-of-lines -d 'Display the \'n\' largest entries. (Default is terminal_height)' -r
 complete -c dust -s X -l ignore-directory -d 'Exclude any file or directory with this path' -r -F
 complete -c dust -s I -l ignore-all-in-file -d 'Exclude any file or directory with a regex matching that listed in this file, the file entries will be added to the ignore regexs provided by --invert_filter' -r -F
+complete -c dust -l theme -d 'Color theme: default (gradient colors) or mono (only bold and dim, no hues). Ignored with --classic' -r -f -a "default\t'Bars and percentages colored on a gradient by share'
+mono\t'No hues, only bold and dim'"
 complete -c dust -s z -l min-size -d 'Minimum size file to include in output' -r
 complete -c dust -s v -l invert-filter -d 'Exclude filepaths matching this regex. To ignore png files type: -v "\\.png$"' -r
 complete -c dust -s e -l filter -d 'Only include filepaths matching this regex. For png files type: -e "\\.png$"' -r
@@ -36,11 +38,12 @@ complete -c dust -l shared-blocks -d 'Count blocks shared between copy-on-write 
 complete -c dust -s r -l reverse -d 'Print tree upside down (biggest highest)'
 complete -c dust -s c -l no-colors -d 'No colors will be printed (Useful for commands like: watch)'
 complete -c dust -s C -l force-colors -d 'Force colors print'
-complete -c dust -l dim -d 'Dim the percent bars (grey) to reduce brightness on dark terminals'
+complete -c dust -l dim -d 'Dim the percent bars to reduce brightness on dark terminals (softer, less saturated colors; grey bars with --classic)'
+complete -c dust -l classic -d 'Use the original dust look: block bars, square tree corners and no header line'
 complete -c dust -s b -l no-percent-bars -d 'No percent bars or percentages will be displayed'
 complete -c dust -s B -l bars-on-right -d 'percent bars moved to right side of screen'
 complete -c dust -s R -l screen-reader -d 'For screen readers. Removes bars. Adds new column: depth level (May want to use -p too for full path)'
-complete -c dust -l skip-total -d 'No total row will be displayed'
+complete -c dust -l skip-total -d 'No total row or header line will be displayed'
 complete -c dust -s f -l filecount -d 'Directory \'size\' is number of child files instead of disk size'
 complete -c dust -s i -l ignore-hidden -d 'Do not display hidden files'
 complete -c dust -s t -l file-types -d 'show only these file types'

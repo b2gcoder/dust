@@ -1,5 +1,6 @@
 use crate::display_node::DisplayNode;
 use crate::node::FileTime;
+use crate::theme::Palette;
 
 use lscolors::{LsColors, Style};
 use nu_ansi_term::Color::{DarkGray, Red};
@@ -20,6 +21,10 @@ use thousands::Separable;
 pub static SI_UNITS: [&str; 5] = ["P", "T", "G", "M", "K"];
 pub static IEC_UNITS: [&str; 5] = ["Pi", "Ti", "Gi", "Mi", "Ki"];
 static BLOCKS: [char; 5] = ['█', '▓', '▒', '░', ' '];
+// Modern bars: a partial cell is drawn with one of these left-aligned eighths
+static EIGHTHS: [char; 8] = [' ', '▏', '▎', '▍', '▌', '▋', '▊', '▉'];
+static FULL_BLOCK: char = '█';
+static TRACK: char = '─';
 const FILETIME_SHOW_LENGTH: usize = 19;
 
 pub struct InitialDisplayData {
@@ -32,6 +37,12 @@ pub struct InitialDisplayData {
     pub is_screen_reader: bool,
     pub output_format: String,
     pub bars_on_right: bool,
+    /// Reproduce the original upstream output exactly
+    pub classic: bool,
+    /// Colors for the modern look (plain when colors are off)
+    pub palette: Palette,
+    /// The paths that were scanned, for the header line of the modern look
+    pub scanned_paths: Vec<String>,
 }
 
 pub struct DisplayData {
@@ -44,6 +55,19 @@ pub struct DisplayData {
 
 impl DisplayData {
     fn get_tree_chars(&self, was_i_last: bool, has_children: bool) -> &'static str {
+        if self.is_modern() {
+            // Same widths as the classic characters, with rounded corners
+            return match (self.initial.is_reversed, was_i_last, has_children) {
+                (true, true, true) => "╭─┴",
+                (true, true, false) => "╭──",
+                (true, false, true) => "├─┴",
+                (true, false, false) => "├──",
+                (false, true, true) => "╰─┬",
+                (false, true, false) => "╰──",
+                (false, false, true) => "├─┬",
+                (false, false, false) => "├──",
+            };
+        }
         match (self.initial.is_reversed, was_i_last, has_children) {
             (true, true, true) => "┌─┴",
             (true, true, false) => "┌──",
@@ -54,6 +78,12 @@ impl DisplayData {
             (false, false, true) => "├─┬",
             (false, false, false) => "├──",
         }
+    }
+
+    /// The modern look is used unless --classic is set. Screen reader output
+    /// always keeps its original format.
+    fn is_modern(&self) -> bool {
+        !self.initial.classic && !self.initial.is_screen_reader
     }
 
     fn is_biggest(&self, num_siblings: usize, max_siblings: u64) -> bool {
@@ -94,6 +124,11 @@ impl DrawData<'_> {
     fn generate_bar(&self, node: &DisplayNode, level: usize) -> String {
         if self.display_data.initial.is_screen_reader {
             return level.to_string();
+        }
+        if self.display_data.is_modern() {
+            // The modern bar is drawn from the node's share when the line is
+            // formatted: here we only pass the bar width on to the children.
+            return self.percent_bar.clone();
         }
         let chars_in_bar = self.percent_bar.chars().count();
         let num_bars = chars_in_bar as f32 * self.display_data.percent_size(node);
@@ -173,6 +208,14 @@ pub fn draw_it(
         percent_bar: first_size_bar,
         display_data: &display_data,
     };
+
+    if display_data.is_modern() && !skip_total {
+        writeln!(
+            out,
+            "{}",
+            header_line(root_node, &display_data, terminal_width)
+        )?;
+    }
 
     if !skip_total {
         display_node(root_node, &draw_data, true, true, out)
@@ -266,6 +309,12 @@ fn display_node(
 
 fn clean_indentation_string(s: &str) -> String {
     let mut is: String = s.into();
+    // Rounded corners of the modern look (before the
+    // partial "─┴" and "─┬" replacements below)
+    is = is.replace("╭─┴", "  ");
+    is = is.replace("╭──", "  ");
+    is = is.replace("╰─┬", "  ");
+    is = is.replace("╰──", "  ");
     // For reversed:
     is = is.replace("┌─┴", "  ");
     is = is.replace("┌──", "  ");
@@ -300,6 +349,16 @@ pub fn get_printable_name<P: AsRef<Path>>(dir_name: &P, short_paths: bool) -> St
 }
 
 fn pad_or_trim_filename(node: &DisplayNode, indent: &str, display_data: &DisplayData) -> String {
+    let (name, padding) = name_and_padding(node, indent, display_data);
+    name + padding.as_str()
+}
+
+/// The printable name, and the spaces to add after it so the bar chart lines up
+fn name_and_padding(
+    node: &DisplayNode,
+    indent: &str,
+    display_data: &DisplayData,
+) -> (String, String) {
     let name = get_printable_name(&node.name, display_data.initial.short_paths);
     let indent_and_name = format!("{indent} {name}");
     let width = UnicodeWidthStr::width(&*indent_and_name);
@@ -309,10 +368,8 @@ fn pad_or_trim_filename(node: &DisplayNode, indent: &str, display_data: &Display
         "Terminal width not wide enough to draw directory tree"
     );
 
-    // Add spaces after the filename so we can draw the % used bar chart.
-    name + " "
-        .repeat(display_data.longest_string_length - width)
-        .as_str()
+    let padding = " ".repeat(display_data.longest_string_length - width);
+    (name, padding)
 }
 
 fn maybe_trim_filename(name_in: String, indent: &str, display_data: &DisplayData) -> String {
@@ -349,6 +406,9 @@ pub fn format_string(
     is_biggest: bool,
     display_data: &DisplayData,
 ) -> String {
+    if display_data.is_modern() {
+        return format_string_modern(node, indent, bars.chars().count(), is_biggest, display_data);
+    }
     let (percent, name_and_padding) = get_name_percent(node, indent, bars, display_data);
     let pretty_size = get_pretty_size(node, is_biggest, display_data);
     let pretty_name = get_pretty_name(node, name_and_padding, display_data);
@@ -394,14 +454,18 @@ fn get_name_percent(
     }
 }
 
-fn get_pretty_size(node: &DisplayNode, is_biggest: bool, display_data: &DisplayData) -> String {
-    let output = if display_data.initial.by_filecount {
-        node.size.separate_with_commas()
+fn size_text(size: u64, display_data: &DisplayData) -> String {
+    if display_data.initial.by_filecount {
+        size.separate_with_commas()
     } else if display_data.initial.by_filetime.is_some() {
-        get_pretty_file_modified_time(node.size as i64)
+        get_pretty_file_modified_time(size as i64)
     } else {
-        human_readable_number(node.size, &display_data.initial.output_format)
-    };
+        human_readable_number(size, &display_data.initial.output_format)
+    }
+}
+
+fn get_pretty_size(node: &DisplayNode, is_biggest: bool, display_data: &DisplayData) -> String {
+    let output = size_text(node.size, display_data);
     let spaces_to_add = display_data.num_chars_needed_on_left_most - output.chars().count();
     let output = " ".repeat(spaces_to_add) + output.as_str();
 
@@ -410,6 +474,205 @@ fn get_pretty_size(node: &DisplayNode, is_biggest: bool, display_data: &DisplayD
     } else {
         output
     }
+}
+
+/// One line of the modern look:
+/// `size ╭── name<padding>  ████▍────── 42%`
+/// It is exactly as wide as the classic line, so the same width maths apply.
+fn format_string_modern(
+    node: &DisplayNode,
+    indent: &str,
+    bar_width: usize,
+    is_biggest: bool,
+    display_data: &DisplayData,
+) -> String {
+    let palette = &display_data.initial.palette;
+    let size = get_modern_size(node, is_biggest, display_data);
+    let tree = palette.connector().paint(indent);
+
+    // Bar chart width being 0 may come from either config or the screen not
+    // being wide enough. A file time is not a share of anything: no bar.
+    if bar_width == 0 || display_data.initial.by_filetime.is_some() {
+        let n = get_printable_name(&node.name, display_data.initial.short_paths);
+        let name = maybe_trim_filename(n, indent, display_data);
+        let name = get_pretty_name(node, name, display_data);
+        return format!("{size} {tree} {name}");
+    }
+
+    let (name, padding) = name_and_padding(node, indent, display_data);
+    let name = get_pretty_name(node, name, display_data);
+    let share = display_data.percent_size(node);
+    let bar = draw_modern_bar(
+        share,
+        node.size > 0,
+        bar_width,
+        display_data.initial.bars_on_right,
+        palette,
+    );
+    let percent = format!("{:>5}", format_percent(share * 100.0));
+    let percent = palette.share(share).paint(percent);
+    format!("{size} {tree} {name}{padding}  {bar} {percent}")
+}
+
+/// Percent with one decimal below 10%, otherwise a whole number
+fn format_percent(percent: f32) -> String {
+    let one_decimal = format!("{percent:.1}");
+    if percent < 10.0 && one_decimal != "10.0" {
+        format!("{one_decimal}%")
+    } else {
+        format!("{percent:.0}%")
+    }
+}
+
+/// How a bar of `width` cells is split: (full cells, eighths in the partial
+/// cell (0 if none), empty track cells). The three always add up to `width`.
+fn bar_cells(share: f32, non_empty: bool, width: usize) -> (usize, usize, usize) {
+    let share = if share.is_finite() {
+        share.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let total_eighths = width * 8;
+    let mut eighths = min(
+        (share * total_eighths as f32).round() as usize,
+        total_eighths,
+    );
+    // Anything with a size gets at least a sliver
+    if eighths == 0 && non_empty && width > 0 {
+        eighths = 1;
+    }
+    let full = eighths / 8;
+    let partial = eighths % 8;
+    let track = width - full - usize::from(partial > 0);
+    (full, partial, track)
+}
+
+fn draw_modern_bar(
+    share: f32,
+    non_empty: bool,
+    width: usize,
+    bars_on_right: bool,
+    palette: &Palette,
+) -> String {
+    let (full, partial, track) = bar_cells(share, non_empty, width);
+    let mut fill = FULL_BLOCK.to_string().repeat(full);
+    if bars_on_right {
+        // Filled from the right: only the 1/8 and 1/2 right blocks exist
+        let partial = match partial {
+            0 => "",
+            1 | 2 => "▕",
+            3..=5 => "▐",
+            _ => "█",
+        };
+        fill.insert_str(0, partial);
+    } else if partial > 0 {
+        fill.push(EIGHTHS[partial]);
+    }
+    let fill = paint_non_empty(palette.share(share), fill);
+    let track = paint_non_empty(palette.track(), TRACK.to_string().repeat(track));
+    if bars_on_right {
+        track + &fill
+    } else {
+        fill + &track
+    }
+}
+
+/// Paint a string, without escape codes when it is empty
+fn paint_non_empty(style: nu_ansi_term::Style, s: String) -> String {
+    if s.is_empty() {
+        s
+    } else {
+        style.paint(s).to_string()
+    }
+}
+
+/// The size column of the modern look: the number in the normal color (bold
+/// for the biggest entry) and the unit suffix dimmed.
+fn get_modern_size(node: &DisplayNode, is_biggest: bool, display_data: &DisplayData) -> String {
+    let palette = &display_data.initial.palette;
+    let output = size_text(node.size, display_data);
+    let spaces_to_add = display_data
+        .num_chars_needed_on_left_most
+        .saturating_sub(output.chars().count());
+
+    let (number, unit) =
+        if display_data.initial.by_filecount || display_data.initial.by_filetime.is_some() {
+            (output.as_str(), "")
+        } else {
+            let split = output
+                .find(|c: char| c.is_ascii_alphabetic())
+                .unwrap_or(output.len());
+            output.split_at(split)
+        };
+    let number_style = if is_biggest {
+        palette.bold()
+    } else {
+        nu_ansi_term::Style::new()
+    };
+    let unit = if unit.is_empty() {
+        String::new()
+    } else {
+        palette.faint().paint(unit).to_string()
+    };
+    format!(
+        "{}{}{unit}",
+        " ".repeat(spaces_to_add),
+        number_style.paint(number)
+    )
+}
+
+/// The line above the tree: which paths were scanned and their total
+fn header_line(root: &DisplayNode, display_data: &DisplayData, terminal_width: usize) -> String {
+    let palette = &display_data.initial.palette;
+    let total_label = if display_data.initial.by_filetime.is_some() {
+        "newest"
+    } else {
+        "total"
+    };
+    let total = size_text(root.size, display_data);
+    let total_part = format!(
+        "{} {}",
+        palette.faint().paint(total_label),
+        palette.bold().paint(&total)
+    );
+    let total_width = total_label.len() + 1 + UnicodeWidthStr::width(total.as_str());
+
+    let paths = &display_data.initial.scanned_paths;
+    if paths.is_empty() {
+        return total_part;
+    }
+    let path_label = if paths.len() > 1 { "paths" } else { "path" };
+    let joined = paths
+        .iter()
+        .map(|p| encode_u8(p.as_bytes()))
+        .collect::<Vec<String>>()
+        .join(", ");
+
+    // "<label> <paths>  <total part>"
+    let room = terminal_width.saturating_sub(path_label.len() + 1 + 2 + total_width);
+    let shown = if UnicodeWidthStr::width(joined.as_str()) <= room {
+        joined
+    } else if room >= 2 {
+        // Truncate by display width, leaving a column for the ellipsis
+        let mut width_left = room - 1;
+        let mut cut = String::new();
+        for c in joined.chars() {
+            let char_width = UnicodeWidthChar::width(c).unwrap_or(0);
+            if char_width > width_left {
+                break;
+            }
+            width_left -= char_width;
+            cut.push(c);
+        }
+        cut + "…"
+    } else {
+        return total_part;
+    };
+    format!(
+        "{} {}  {total_part}",
+        palette.faint().paint(path_label),
+        palette.bold().paint(shown)
+    )
 }
 
 pub fn get_pretty_file_modified_time(timestamp: i64) -> String {
@@ -532,6 +795,9 @@ mod tests {
             is_screen_reader: false,
             output_format: "".into(),
             bars_on_right: false,
+            classic: true,
+            palette: Palette::plain(),
+            scanned_paths: vec![],
         };
         DisplayData {
             initial,
@@ -729,6 +995,135 @@ mod tests {
         assert_eq!(bar, "████▓▓▓▓▓▓▓▓▓");
         let bar = dd.generate_bar(&n, 5);
         assert_eq!(bar, "████▓▓▓▓▓▓▓▓▓");
+    }
+
+    #[test]
+    fn test_format_percent() {
+        assert_eq!(format_percent(0.0), "0.0%");
+        assert_eq!(format_percent(4.24), "4.2%");
+        assert_eq!(format_percent(9.94), "9.9%");
+        // Rounds up to ten: no decimal place
+        assert_eq!(format_percent(9.96), "10%");
+        assert_eq!(format_percent(42.4), "42%");
+        assert_eq!(format_percent(100.0), "100%");
+    }
+
+    #[test]
+    fn test_bar_cells() {
+        assert_eq!(bar_cells(0.0, false, 10), (0, 0, 10));
+        // A non empty entry always gets a sliver
+        assert_eq!(bar_cells(0.0, true, 10), (0, 1, 9));
+        assert_eq!(bar_cells(0.5, true, 10), (5, 0, 5));
+        assert_eq!(bar_cells(0.33, true, 10), (3, 2, 6));
+        assert_eq!(bar_cells(1.0, true, 10), (10, 0, 0));
+        // Out of range and non finite shares are clamped
+        assert_eq!(bar_cells(1.5, true, 10), (10, 0, 0));
+        assert_eq!(bar_cells(f32::NAN, true, 3), (0, 1, 2));
+        assert_eq!(bar_cells(0.5, true, 0), (0, 0, 0));
+        for width in 1..20 {
+            for i in 0..=100 {
+                let (full, partial, track) = bar_cells(i as f32 / 100.0, true, width);
+                assert_eq!(full + usize::from(partial > 0) + track, width);
+            }
+        }
+    }
+
+    #[test]
+    fn test_modern_bar() {
+        let p = Palette::plain();
+        assert_eq!(draw_modern_bar(0.5, true, 6, false, &p), "███───");
+        assert_eq!(draw_modern_bar(0.5, true, 6, true, &p), "───███");
+        assert_eq!(draw_modern_bar(0.25, true, 3, false, &p), "▊──");
+        assert_eq!(draw_modern_bar(0.0, false, 3, false, &p), "───");
+    }
+
+    #[cfg(test)]
+    fn get_fake_modern_display_data(longest_string_length: usize) -> DisplayData {
+        let mut data = get_fake_display_data(longest_string_length);
+        data.initial.classic = false;
+        data.base_size = 2_u64.pow(13);
+        data
+    }
+
+    #[test]
+    fn test_format_str_modern() {
+        let n = DisplayNode {
+            name: PathBuf::from("/short"),
+            size: 2_u64.pow(12), // 4.0K, half of the base size
+            children: vec![],
+        };
+        let data = get_fake_modern_display_data(20);
+        let s = format_string(&n, "╭─┴", "██████████", false, &data);
+        assert_eq!(s, "4.0Ki ╭─┴ short             █████─────   50%");
+
+        // No bars: no padding and no percent
+        let s = format_string(&n, "╭─┴", "", false, &data);
+        assert_eq!(s, "4.0Ki ╭─┴ short");
+    }
+
+    #[test]
+    fn test_format_str_modern_wide_chars() {
+        let n = DisplayNode {
+            name: PathBuf::from("ラウト"),
+            size: 2_u64.pow(9),
+            children: vec![],
+        };
+        let data = get_fake_modern_display_data(20);
+        let s = format_string(&n, "├──", "████", false, &data);
+        assert_eq!(s, " 512B ├── ラウト            ▎───  6.2%");
+        // size(5) + 1 + 20 + 2 + bar(4) + 1 + percent(5)
+        assert_eq!(UnicodeWidthStr::width(&*s), 38);
+
+        let name = "ラウトは難しいですラウトは難しいですラウトは難しいです";
+        let n = DisplayNode {
+            name: PathBuf::from(name),
+            size: 2_u64.pow(12),
+            children: vec![],
+        };
+        let s = format_string(&n, "╭─┴", "", false, &data);
+        assert_eq!(s, "4.0Ki ╭─┴ ラウトは難しい..");
+    }
+
+    #[test]
+    fn test_modern_size_colors() {
+        let n = DisplayNode {
+            name: PathBuf::from("/short"),
+            size: 2_u64.pow(12),
+            children: vec![],
+        };
+        let mut data = get_fake_modern_display_data(20);
+        data.initial.palette = Palette {
+            level: crate::theme::ColorLevel::Basic,
+            theme: crate::cli::Theme::Default,
+            dim: false,
+        };
+        assert_eq!(
+            get_modern_size(&n, true, &data),
+            "\u{1b}[1m4.0\u{1b}[0m\u{1b}[2mKi\u{1b}[0m"
+        );
+        assert_eq!(get_modern_size(&n, false, &data), "4.0\u{1b}[2mKi\u{1b}[0m");
+    }
+
+    #[test]
+    fn test_header_line() {
+        let n = DisplayNode {
+            name: PathBuf::from("/short"),
+            size: 2_u64.pow(12),
+            children: vec![],
+        };
+        let mut data = get_fake_modern_display_data(20);
+        data.initial.scanned_paths = vec!["/some/dir".into()];
+        assert_eq!(header_line(&n, &data, 80), "path /some/dir  total 4.0Ki");
+
+        data.initial.scanned_paths = vec!["ラウトは難しいです".into(), "b".into()];
+        // 'paths ' + 2 spaces + 'total 4.0Ki' leaves 3 columns: one wide char and '…'
+        let s = header_line(&n, &data, 6 + 3 + 2 + 11);
+        assert_eq!(s, "paths ラ…  total 4.0Ki");
+        assert!(UnicodeWidthStr::width(&*s) <= 22);
+
+        // Too narrow for any path: only the total
+        assert_eq!(header_line(&n, &data, 15), "total 4.0Ki");
+        assert_eq!(header_line(&n, &data, 2), "total 4.0Ki");
     }
 
     #[test]

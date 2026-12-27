@@ -7,9 +7,10 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::process;
 
-use crate::cli::Cli;
+use crate::cli::{Cli, Theme};
 use crate::dir_walker::Operator;
 use crate::display::get_number_format;
+use clap::ValueEnum;
 
 pub static DAY_SECONDS: i64 = 24 * 60 * 60;
 
@@ -22,6 +23,8 @@ pub struct Config {
     pub no_colors: Option<bool>,
     pub force_colors: Option<bool>,
     pub dim: Option<bool>,
+    pub classic: Option<bool>,
+    pub theme: Option<String>,
     pub no_bars: Option<bool>,
     pub skip_total: Option<bool>,
     pub screen_reader: Option<bool>,
@@ -146,6 +149,21 @@ impl Config {
     }
     pub fn get_dim(&self, options: &Cli) -> bool {
         Some(true) == self.dim || options.dim
+    }
+    pub fn get_classic(&self, options: &Cli) -> bool {
+        Some(true) == self.classic || options.classic
+    }
+    pub fn get_theme(&self, options: &Cli) -> Theme {
+        if let Some(theme) = options.theme {
+            return theme;
+        }
+        match &self.theme {
+            None => Theme::default(),
+            Some(name) => Theme::from_str(name, true).unwrap_or_else(|_| {
+                eprintln!("Ignoring invalid theme in config: {name:?} (use default or mono)");
+                Theme::default()
+            }),
+        }
     }
     pub fn get_threads(&self, options: &Cli) -> Option<usize> {
         let from_cmd_line = options.threads;
@@ -531,5 +549,36 @@ mod tests {
         let args = get_args(vec!["dust", "--output-json"]);
         assert!(c.get_output_json(&args));
         assert_eq!(c.get_number_of_lines(&args), Some(3));
+    }
+
+    #[test]
+    fn test_get_classic_and_theme() {
+        let c = Config::default();
+        assert!(!c.get_classic(&get_args(vec!["dust"])));
+        assert!(c.get_classic(&get_args(vec!["dust", "--classic"])));
+        assert_eq!(c.get_theme(&get_args(vec!["dust"])), Theme::Default);
+        assert_eq!(
+            c.get_theme(&get_args(vec!["dust", "--theme", "mono"])),
+            Theme::Mono
+        );
+
+        let c = Config {
+            classic: Some(true),
+            theme: Some("Mono".to_string()),
+            ..Default::default()
+        };
+        assert!(c.get_classic(&get_args(vec!["dust"])));
+        assert_eq!(c.get_theme(&get_args(vec!["dust"])), Theme::Mono);
+        // The command line wins over the config file
+        assert_eq!(
+            c.get_theme(&get_args(vec!["dust", "--theme", "default"])),
+            Theme::Default
+        );
+
+        let c = Config {
+            theme: Some("rainbow".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(c.get_theme(&get_args(vec!["dust"])), Theme::Default);
     }
 }

@@ -8,6 +8,7 @@ mod filter_type;
 mod node;
 mod platform;
 mod progress;
+mod theme;
 mod utils;
 
 use crate::cli::Cli;
@@ -29,6 +30,7 @@ use std::panic;
 use std::process;
 use std::sync::Arc;
 use std::sync::Mutex;
+use theme::{ColorLevel, Palette};
 use utils::canonicalize_absolute_path;
 
 use self::display::draw_it;
@@ -332,6 +334,7 @@ fn main() {
                 walk_data.by_filecount,
                 is_colors,
                 terminal_width,
+                &target_dirs,
             )
         }
     });
@@ -344,6 +347,7 @@ fn print_output(
     by_filecount: bool,
     is_colors: bool,
     terminal_width: usize,
+    target_dirs: &[String],
 ) {
     let output_format = config.get_output_format(&options);
     let mut out = io::stdout().lock();
@@ -363,6 +367,15 @@ fn print_output(
             .map_err(io::Error::from)
             .and_then(|()| writeln!(out))
     } else {
+        let palette = Palette {
+            level: if is_colors {
+                ColorLevel::from_env()
+            } else {
+                ColorLevel::None
+            },
+            theme: config.get_theme(&options),
+            dim: config.get_dim(&options),
+        };
         let idd = InitialDisplayData {
             short_paths: !config.get_full_paths(&options),
             is_reversed: !config.get_reverse(&options),
@@ -373,6 +386,9 @@ fn print_output(
             is_screen_reader: config.get_screen_reader(&options),
             output_format,
             bars_on_right: config.get_bars_on_right(&options),
+            classic: config.get_classic(&options),
+            palette,
+            scanned_paths: target_dirs.to_vec(),
         };
 
         draw_it(

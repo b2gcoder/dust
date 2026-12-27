@@ -69,9 +69,20 @@ pub struct Cli {
     #[arg(short('C'), long)]
     pub force_colors: bool,
 
-    /// Dim the percent bars (grey) to reduce brightness on dark terminals
+    /// Dim the percent bars to reduce brightness on dark terminals (softer,
+    /// less saturated colors; grey bars with --classic)
     #[arg(long)]
     pub dim: bool,
+
+    /// Color theme: default (gradient colors) or mono (only bold and dim, no
+    /// hues). Ignored with --classic
+    #[arg(long, value_enum, value_name("THEME"), ignore_case(true))]
+    pub theme: Option<Theme>,
+
+    /// Use the original dust look: block bars, square tree corners and no
+    /// header line
+    #[arg(long)]
+    pub classic: bool,
 
     /// No percent bars or percentages will be displayed
     #[arg(short('b'), long)]
@@ -90,7 +101,7 @@ pub struct Cli {
     #[arg(short('R'), long)]
     pub screen_reader: bool,
 
-    /// No total row will be displayed
+    /// No total row or header line will be displayed
     #[arg(long)]
     pub skip_total: bool,
 
@@ -251,6 +262,16 @@ impl fmt::Display for OutputFormat {
             Self::TB => write!(f, "tb"),
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
+pub enum Theme {
+    /// Bars and percentages colored on a gradient by share
+    #[default]
+    Default,
+
+    /// No hues, only bold and dim
+    Mono,
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
