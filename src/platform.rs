@@ -33,6 +33,19 @@ pub fn get_metadata<P: AsRef<Path>>(
     }
 }
 
+/// The stat fields `tuple_from_fields` needs, whichever call fetched them.
+#[cfg(target_family = "unix")]
+pub struct StatFields {
+    pub len: u64,
+    pub blksize: u64,
+    pub blocks: u64,
+    pub ino: u64,
+    pub dev: u64,
+    pub mtime: i64,
+    pub atime: i64,
+    pub ctime: i64,
+}
+
 /// Extract the data tuple from an already-fetched `Metadata` of `path`. No
 /// syscall, except one `statfs` per device for the rare file whose block
 /// count looks inflated (see below).
@@ -43,12 +56,32 @@ pub fn tuple_from_metadata(
     use_apparent_size: bool,
 ) -> Option<MetadataTuple> {
     use std::os::unix::fs::MetadataExt;
-    let file_size = md.len();
+    let fields = StatFields {
+        len: md.len(),
+        blksize: md.blksize(),
+        blocks: md.blocks(),
+        ino: md.ino(),
+        dev: md.dev(),
+        mtime: md.mtime(),
+        atime: md.atime(),
+        ctime: md.ctime(),
+    };
+    tuple_from_fields(path, &fields, use_apparent_size)
+}
+
+/// The data tuple from raw stat fields of `path`.
+#[cfg(target_family = "unix")]
+pub fn tuple_from_fields(
+    path: &Path,
+    md: &StatFields,
+    use_apparent_size: bool,
+) -> Option<MetadataTuple> {
+    let file_size = md.len;
     if use_apparent_size {
         Some((
             file_size,
-            Some((md.ino(), md.dev())),
-            (md.mtime(), md.atime(), md.ctime()),
+            Some((md.ino, md.dev)),
+            (md.mtime, md.atime, md.ctime),
         ))
     } else {
         // On NTFS mounts, the reported block count can be unexpectedly large.
@@ -57,22 +90,22 @@ pub fn tuple_from_metadata(
         // Related: https://github.com/bootandy/dust/issues/295
         // Elsewhere a large block count is real (fallocate, preallocation), so
         // the cap only applies on NTFS-like filesystems, as `du` would agree.
-        let blksize = md.blksize();
+        let blksize = md.blksize;
         let target_size = file_size.div_ceil(blksize) * blksize;
-        let reported_size = md.blocks() * get_block_size();
+        let reported_size = md.blocks * get_block_size();
 
         // File systems can pre-allocate more space for a file than what would be necessary
         let pre_allocation_buffer = blksize * 65536;
         let max_size = target_size + pre_allocation_buffer;
-        let allocated_size = if reported_size > max_size && is_ntfs_like(path, md.dev()) {
+        let allocated_size = if reported_size > max_size && is_ntfs_like(path, md.dev) {
             target_size
         } else {
             reported_size
         };
         Some((
             allocated_size,
-            Some((md.ino(), md.dev())),
-            (md.mtime(), md.atime(), md.ctime()),
+            Some((md.ino, md.dev)),
+            (md.mtime, md.atime, md.ctime),
         ))
     }
 }

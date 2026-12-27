@@ -1,5 +1,7 @@
 mod cli;
 mod config;
+#[cfg(target_os = "linux")]
+mod dir_fd;
 mod dir_walker;
 mod display;
 mod display_node;

@@ -30,6 +30,8 @@ use std::num::NonZeroU64;
 use crate::node::build_node;
 use std::fs::DirEntry;
 
+#[cfg(target_os = "linux")]
+use crate::dir_fd;
 use crate::node::FileTime;
 use crate::platform::{
     MetadataTuple, SharedBlocks, get_metadata, get_shared_blocks, tuple_from_metadata,
@@ -105,7 +107,32 @@ struct PendingDir {
     cached_metadata: OnceLock<Option<MetadataTuple>>,
 }
 
+// How a directory task gets at its directory and its entries.
+enum Opener {
+    // `std::fs`: `read_dir`, and a stat by full path per entry. The walker
+    // everywhere but Linux.
+    Std,
+    // Linux: an open directory fd, and a stat relative to it per entry.
+    #[cfg(target_os = "linux")]
+    Fd(dir_fd::At),
+}
+
+fn root_opener() -> Opener {
+    #[cfg(target_os = "linux")]
+    return Opener::Fd(dir_fd::At::Path);
+    #[cfg(not(target_os = "linux"))]
+    Opener::Std
+}
+
 pub fn walk_it(dirs: HashSet<PathBuf>, walk_data: &WalkData) -> Vec<Node> {
+    walk_roots(dirs, walk_data, root_opener)
+}
+
+fn walk_roots(
+    dirs: HashSet<PathBuf>,
+    walk_data: &WalkData,
+    root_opener: fn() -> Opener,
+) -> Vec<Node> {
     // FxHash is substantially faster than std's default SipHash on small
     // primitive keys. DoS resistance is irrelevant here; the keys are
     // (inode, device) pairs from the filesystem, not user input.
@@ -153,7 +180,8 @@ pub fn walk_it(dirs: HashSet<PathBuf>, walk_data: &WalkData) -> Vec<Node> {
         // Single scope per root: all descendant work runs as flat tasks inside
         // it, so stack depth is O(1) regardless of tree depth.
         rayon::scope(|s| {
-            s.spawn(move |s| walk_dir(s, root, walk_data));
+            let opener = root_opener();
+            s.spawn(move |s| walk_dir(s, root, opener, walk_data));
         });
 
         walk_data
@@ -338,9 +366,9 @@ fn filter_needs_metadata(walk_data: &WalkData) -> bool {
 // through to `build_node` afterwards, so we never stat the same file
 // twice on a filter-active walk.
 fn ignore_file(
-    entry: &DirEntry,
+    entry: &impl WalkEntry,
     path: &Path,
-    file_type: std::fs::FileType,
+    kind: Kind,
     metadata: Option<&MetadataTuple>,
     walk_data: &WalkData,
 ) -> bool {
@@ -350,7 +378,7 @@ fn ignore_file(
         return true;
     }
 
-    let is_dot_file = is_hidden(entry);
+    let is_dot_file = entry.is_hidden();
 
     if !walk_data.allowed_filesystems.is_empty()
         && let Some((_size, Some((_id, dev)), _gunk)) = metadata
@@ -365,7 +393,7 @@ fn ignore_file(
     #[cfg(target_family = "windows")]
     if !walk_data.allowed_filesystems.is_empty()
         && walk_data.follow_links
-        && file_type.is_symlink()
+        && kind.symlink
         && crate::platform::get_volume_serial(path)
             .is_some_and(|dev| !walk_data.allowed_filesystems.contains(&dev))
     {
@@ -376,11 +404,10 @@ fn ignore_file(
         || walk_data.filter_modified_time.is_some()
         || walk_data.filter_changed_time.is_some();
 
-    // `file_type` from the d_type-based DirEntry::file_type already tells
-    // us whether this is a regular file. For symlinks we still need one
-    // `path.is_file()` syscall (metadata follows the link) to match the
-    // previous behavior so do it at most once and cache it.
-    let is_file_for_filter = file_type.is_file() || (file_type.is_symlink() && path.is_file());
+    // `kind`, from the entry's d_type, already tells us whether this is a
+    // regular file. For symlinks we still need one stat that follows the
+    // link to match the previous behavior so do it at most once and cache it.
+    let is_file_for_filter = kind.file || (kind.symlink && entry.target_is_file(path));
 
     if has_time_filter
         && let Some((_, _, (modified_time, accessed_time, changed_time))) = metadata
@@ -434,12 +461,248 @@ fn is_ancestor(pending: &PendingDir, tuple: Option<MetadataTuple>) -> bool {
     false
 }
 
-// Dot-files, including ones whose names aren't valid UTF-8.
-fn is_hidden(entry: &DirEntry) -> bool {
-    entry.file_name().as_encoded_bytes().starts_with(b".")
+// An entry's type, from its d_type (or a stat where there is none).
+#[derive(Clone, Copy)]
+struct Kind {
+    dir: bool,
+    file: bool,
+    symlink: bool,
+}
+
+// A directory entry, as `process_entry` sees it, for either `Opener`.
+trait WalkEntry {
+    // The entry's full path, which its Node is named by.
+    fn path(&self, dir: &Path) -> PathBuf;
+    fn kind(&self) -> Option<Kind>;
+    // Dot-files, including ones whose names aren't valid UTF-8.
+    fn is_hidden(&self) -> bool;
+    // `path` is the entry's full path, for the NTFS check.
+    fn metadata(&self, path: &Path, use_apparent_size: bool, follow: bool)
+    -> Option<MetadataTuple>;
+    // Whether the entry, followed if it is a link, is a regular file.
+    fn target_is_file(&self, path: &Path) -> bool;
+    #[cfg(target_family = "unix")]
+    fn ino(&self) -> u64;
+    // How the task that walks this subdirectory gets at it.
+    fn child_opener(&self) -> Opener;
+}
+
+impl WalkEntry for DirEntry {
+    fn path(&self, _dir: &Path) -> PathBuf {
+        DirEntry::path(self)
+    }
+
+    fn kind(&self) -> Option<Kind> {
+        let t = self.file_type().ok()?;
+        Some(Kind {
+            dir: t.is_dir(),
+            file: t.is_file(),
+            symlink: t.is_symlink(),
+        })
+    }
+
+    fn is_hidden(&self) -> bool {
+        self.file_name().as_encoded_bytes().starts_with(b".")
+    }
+
+    fn metadata(
+        &self,
+        path: &Path,
+        use_apparent_size: bool,
+        follow: bool,
+    ) -> Option<MetadataTuple> {
+        get_metadata(path, use_apparent_size, follow)
+    }
+
+    fn target_is_file(&self, path: &Path) -> bool {
+        path.is_file()
+    }
+
+    #[cfg(target_family = "unix")]
+    fn ino(&self) -> u64 {
+        std::os::unix::fs::DirEntryExt::ino(self)
+    }
+
+    fn child_opener(&self) -> Opener {
+        Opener::Std
+    }
+}
+
+// An entry read from a directory fd. `share` is the directory's fd when its
+// subdirectories may open relative to it.
+#[cfg(target_os = "linux")]
+struct FdEntry<'a> {
+    dir: &'a Arc<dir_fd::DirFd>,
+    share: bool,
+    name: &'a std::ffi::CStr,
+    raw: &'a dir_fd::RawEntry,
+}
+
+#[cfg(target_os = "linux")]
+impl WalkEntry for FdEntry<'_> {
+    fn path(&self, dir: &Path) -> PathBuf {
+        use std::os::unix::ffi::OsStrExt;
+        dir.join(std::ffi::OsStr::from_bytes(self.name.to_bytes()))
+    }
+
+    fn kind(&self) -> Option<Kind> {
+        let (dir, file, symlink) = match self.raw.d_type {
+            libc::DT_DIR => (true, false, false),
+            libc::DT_REG => (false, true, false),
+            libc::DT_LNK => (false, false, true),
+            // The filesystem doesn't fill in d_type: ask.
+            libc::DT_UNKNOWN => {
+                let st = dir_fd::stat_entry(self.dir, self.name, false).ok()?;
+                (st.is_dir(), st.is_file(), st.is_symlink())
+            }
+            _ => (false, false, false),
+        };
+        Some(Kind { dir, file, symlink })
+    }
+
+    fn is_hidden(&self) -> bool {
+        self.name.to_bytes().starts_with(b".")
+    }
+
+    fn metadata(
+        &self,
+        path: &Path,
+        use_apparent_size: bool,
+        follow: bool,
+    ) -> Option<MetadataTuple> {
+        let st = dir_fd::stat_entry(self.dir, self.name, follow).ok()?;
+        crate::platform::tuple_from_fields(path, &st.fields(), use_apparent_size)
+    }
+
+    fn target_is_file(&self, _path: &Path) -> bool {
+        dir_fd::stat_entry(self.dir, self.name, true).is_ok_and(|st| st.is_file())
+    }
+
+    fn ino(&self) -> u64 {
+        self.raw.ino
+    }
+
+    fn child_opener(&self) -> Opener {
+        Opener::Fd(if self.share {
+            dir_fd::At::Parent(self.dir.clone(), self.name.to_owned())
+        } else {
+            dir_fd::At::Path
+        })
+    }
 }
 
 fn walk_dir<'scope>(
+    scope: &rayon::Scope<'scope>,
+    pending: Arc<PendingDir>,
+    opener: Opener,
+    walk_data: &'scope WalkData<'scope>,
+) {
+    match opener {
+        Opener::Std => walk_dir_std(scope, pending, walk_data),
+        #[cfg(target_os = "linux")]
+        Opener::Fd(at) => walk_dir_fd(scope, pending, at, walk_data),
+    }
+}
+
+// Under `-L` a followed link can lead back to a directory we are already
+// inside. Don't list it again: like `du -L`, skip the loop silently. Its
+// childless Node is dropped by `clean_inodes`, which has already seen the
+// ancestor's inode.
+fn is_loop(pending: &PendingDir, is_dir: bool, tuple: Option<MetadataTuple>) -> bool {
+    pending.is_symlink && is_dir && is_ancestor(pending, tuple)
+}
+
+fn record_not_found(dir: &Path, walk_data: &WalkData) {
+    let mut editable_error = walk_data.errors.lock().unwrap();
+    let bad_file = dir.as_os_str().to_string_lossy().into();
+    editable_error.file_not_found.insert(bad_file);
+}
+
+// Same outcomes as `walk_dir_std`, but the directory is opened once (relative
+// to its parent's fd when that was kept) and its entries are read and stat'd
+// through that fd. The directory's own stat is an `fstat` of it.
+#[cfg(target_os = "linux")]
+fn walk_dir_fd<'scope>(
+    scope: &rayon::Scope<'scope>,
+    pending: Arc<PendingDir>,
+    at: dir_fd::At,
+    walk_data: &'scope WalkData<'scope>,
+) {
+    use crate::platform::tuple_from_fields;
+    use rayon::iter::IntoParallelRefIterator;
+    let apparent = walk_data.use_apparent_size;
+    let follow = pending.is_symlink;
+
+    // `open_error`: the directory exists but couldn't be opened (no read
+    // permission, ...), which `walk_dir_std` reports from `read_dir`.
+    let (dir, is_dir_path, is_file_path, tuple, open_error) =
+        match dir_fd::open_dir(&at, &pending.dir, follow) {
+            Ok(dir) => {
+                let tuple = dir_fd::fstat_dir(&dir)
+                    .ok()
+                    .and_then(|st| tuple_from_fields(&pending.dir, &st.fields(), apparent));
+                (Some(dir), true, false, tuple, None)
+            }
+            // Not a directory, gone, or unreadable: stat it the way
+            // `walk_dir_std` would have to tell which.
+            Err(e) => match dir_fd::stat_at(&at, &pending.dir, follow) {
+                Ok(st) => {
+                    let tuple = tuple_from_fields(&pending.dir, &st.fields(), apparent);
+                    let open_error = st.is_dir().then_some(e);
+                    (None, st.is_dir(), st.is_file(), tuple, open_error)
+                }
+                Err(_) => (None, false, false, None, None),
+            },
+        };
+    // Done with the parent's fd.
+    drop(at);
+    let _ = pending.cached_metadata.set(tuple);
+
+    if is_loop(&pending, is_dir_path, tuple) {
+        // Nothing to list.
+    } else if let Some(dir) = dir {
+        let (listing, error) =
+            dir_fd::read_entries(&dir, |e| record_error(e, &pending.dir, walk_data));
+        pending
+            .children
+            .lock()
+            .unwrap()
+            .reserve(listing.entries.len());
+
+        // Keep this fd for the subdirectories to open from, unless the walk
+        // already holds too many.
+        let dir = Arc::new(dir);
+        let share = dir_fd::may_share();
+        let file_nodes: Vec<Node> = listing
+            .entries
+            .par_iter()
+            .filter_map(|raw| {
+                let entry = FdEntry {
+                    dir: &dir,
+                    share,
+                    name: listing.name(raw),
+                    raw,
+                };
+                process_entry(scope, &pending, &entry, walk_data)
+            })
+            .collect();
+
+        if !file_nodes.is_empty() {
+            pending.children.lock().unwrap().extend(file_nodes);
+        }
+        if let Some(failed) = error {
+            record_error(&failed, &pending.dir, walk_data);
+        }
+    } else if let Some(failed) = open_error {
+        record_error(&failed, &pending.dir, walk_data);
+    } else if !is_dir_path && !is_file_path {
+        record_not_found(&pending.dir, walk_data);
+    }
+
+    finalize_chain(pending, is_file_path, walk_data);
+}
+
+fn walk_dir_std<'scope>(
     scope: &rayon::Scope<'scope>,
     pending: Arc<PendingDir>,
     walk_data: &'scope WalkData<'scope>,
@@ -459,13 +722,7 @@ fn walk_dir<'scope>(
     };
     let _ = pending.cached_metadata.set(tuple);
 
-    // Under `-L` a followed link can lead back to a directory we are already
-    // inside. Don't list it again: like `du -L`, skip the loop silently. Its
-    // childless Node is dropped by `clean_inodes`, which has already seen
-    // the ancestor's inode.
-    let is_loop = pending.is_symlink && is_dir_path && is_ancestor(&pending, tuple);
-
-    if is_loop {
+    if is_loop(&pending, is_dir_path, tuple) {
         // Nothing to list.
     } else if is_dir_path {
         // EINTR is the only retryable error. Looping iteratively (rather than
@@ -536,9 +793,7 @@ fn walk_dir<'scope>(
             break;
         }
     } else if !is_file_path {
-        let mut editable_error = walk_data.errors.lock().unwrap();
-        let bad_file = pending.dir.as_os_str().to_string_lossy().into();
-        editable_error.file_not_found.insert(bad_file);
+        record_not_found(&pending.dir, walk_data);
     }
 
     // A file root, or a symlink to a file under `-L`, also comes through
@@ -553,15 +808,14 @@ fn walk_dir<'scope>(
 fn process_entry<'scope>(
     scope: &rayon::Scope<'scope>,
     pending: &Arc<PendingDir>,
-    entry: &DirEntry,
+    entry: &impl WalkEntry,
     walk_data: &'scope WalkData<'scope>,
 ) -> Option<Node> {
-    // Compute path + file_type once per entry and thread them through.
-    // `entry.path()` allocates a PathBuf; `entry.file_type()` can require a
-    // stat on filesystems without d_type support. Previously each was called
-    // up to 3 times per entry.
-    let path = entry.path();
-    let file_type = entry.file_type().ok()?;
+    // Compute path + kind once per entry and thread them through.
+    // `entry.path()` allocates a PathBuf; `entry.kind()` can require a
+    // stat on filesystems without d_type support.
+    let path = entry.path(&pending.dir);
+    let kind = entry.kind()?;
     // Fetch metadata at most once per entry. Without filters, the
     // per-file stat lives inside `build_node` as before. With filters,
     // we used to stat twice — once in `ignore_file` for the filter
@@ -579,20 +833,19 @@ fn process_entry<'scope>(
     // `ignore_hidden` separately when no other filters are set.
     if walk_data.has_any_filter {
         if filter_needs_metadata(walk_data) {
-            let follow_links = walk_data.follow_links && file_type.is_symlink();
-            prefetched = get_metadata(&path, walk_data.use_apparent_size, follow_links);
+            let follow_links = walk_data.follow_links && kind.symlink;
+            prefetched = entry.metadata(&path, walk_data.use_apparent_size, follow_links);
         }
-        if ignore_file(entry, &path, file_type, prefetched.as_ref(), walk_data) {
+        if ignore_file(entry, &path, kind, prefetched.as_ref(), walk_data) {
             return None;
         }
-    } else if walk_data.ignore_hidden && is_hidden(entry) {
+    } else if walk_data.ignore_hidden && entry.is_hidden() {
         return None;
     }
-    let data = entry.file_type().ok()?;
-    let is_symlink = data.is_symlink();
+    let is_symlink = kind.symlink;
 
     // If the entry is a directory we'll spawn off a new task to walk it.
-    if data.is_dir() || (walk_data.follow_links && is_symlink) {
+    if kind.dir || (walk_data.follow_links && is_symlink) {
         // Increment must happen before scope.spawn so a fast child's decrement
         // can never observe pending = 0 before this walk_dir's finalize_chain
         // runs. It can be Relaxed ordering because rayon's scope spawn does
@@ -600,7 +853,7 @@ fn process_entry<'scope>(
         pending.pending.fetch_add(1, AtomicOrdering::Relaxed);
 
         let child = Arc::new(PendingDir {
-            dir: entry.path(),
+            dir: path,
             depth: pending.depth + 1,
             is_symlink,
             parent: Some(pending.clone()),
@@ -608,7 +861,8 @@ fn process_entry<'scope>(
             children: Mutex::new(Vec::new()),
             cached_metadata: OnceLock::new(),
         });
-        scope.spawn(move |s| walk_dir(s, child, walk_data));
+        let opener = entry.child_opener();
+        scope.spawn(move |s| walk_dir(s, child, opener, walk_data));
         return None;
     }
 
@@ -623,8 +877,8 @@ fn process_entry<'scope>(
     // without a syscall:
     //
     //   * `inode` comes from `getdents64`'s `d_ino` (already returned
-    //     from the `read_dir` that gave us this entry; surfaced via
-    //     `DirEntry::ino()` on unix). On Linux's getdents64, d_ino
+    //     from the listing that gave us this entry; surfaced via
+    //     `WalkEntry::ino()` on unix). On Linux's getdents64, d_ino
     //     matches statx's stx_ino — confirmed by the kernel's filldir
     //     callback, which copies the inode straight from the dentry.
     //
@@ -650,7 +904,6 @@ fn process_entry<'scope>(
     // `DirEntry`, so the existing stat path keeps running there.
     #[cfg(target_family = "unix")]
     if prefetched.is_none() && walk_data.by_filecount && !walk_data.follow_links {
-        use std::os::unix::fs::DirEntryExt;
         let parent_dev = pending
             .cached_metadata
             .get()
@@ -661,25 +914,32 @@ fn process_entry<'scope>(
         prefetched = Some((0, Some((entry.ino(), parent_dev)), (0, 0, 0)));
     }
 
-    let node = build_node(
-        entry.path(),
-        vec![],
-        prefetched,
-        is_symlink,
-        data.is_file(),
-        pending.depth,
-        walk_data,
-    );
+    let follow = walk_data.follow_links && is_symlink;
+    let node = match prefetched {
+        Some(data) => Some(data),
+        None => entry.metadata(&path, walk_data.use_apparent_size, follow),
+    }
+    .and_then(|data| {
+        build_node(
+            path,
+            vec![],
+            Some(data),
+            is_symlink,
+            kind.file,
+            pending.depth,
+            walk_data,
+        )
+    });
 
     // Skip files a filter zeroed out: their blocks must stay unclaimed so a
     // clone that is shown gets charged for them.
     if let Some(shared) = &walk_data.shared_blocks
-        && data.is_file()
+        && kind.file
         && let Some(n) = &node
         && n.size > 0
         && let Some(id) = n.inode_device
     {
-        let blocks = get_shared_blocks(&path, id.1);
+        let blocks = get_shared_blocks(&n.name, id.1);
         if blocks != SharedBlocks::default() {
             shared.lock().unwrap().insert(id, blocks);
         }
@@ -1158,6 +1418,169 @@ mod tests {
             errors.file_not_found
         );
         assert_eq!(errors.file_not_found.len(), 1);
+    }
+
+    // A tree with every kind of entry the walkers treat differently: files,
+    // hard links, links to files and directories, a broken link, a link
+    // loop, hidden and non-UTF-8 names, an empty directory, and directories
+    // we can't read (no permissions at all, or read but no search) partway
+    // down.
+    #[cfg(all(test, target_os = "linux"))]
+    fn build_mixed_tree(root: &Path) -> Vec<PathBuf> {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let mk = |p: &Path| std::fs::create_dir_all(p).unwrap();
+        let a = root.join("a");
+        let deep = a.join("b/c/d");
+        mk(&deep);
+        std::fs::write(a.join("one"), vec![1u8; 5000]).unwrap();
+        std::fs::write(deep.join("two"), vec![2u8; 70_000]).unwrap();
+        std::fs::hard_link(a.join("one"), deep.join("one-again")).unwrap();
+        std::fs::write(a.join(".hidden"), "h").unwrap();
+        let odd = root.join(OsStr::from_bytes(b"dir-\xff\xfe"));
+        mk(&odd);
+        std::fs::write(odd.join(OsStr::from_bytes(b"f\x80le")), vec![3u8; 9000]).unwrap();
+        mk(&root.join("empty"));
+        symlink("one", a.join("link-to-file")).unwrap();
+        symlink("b", a.join("link-to-dir")).unwrap();
+        symlink("nowhere", a.join("broken")).unwrap();
+        symlink("..", deep.join("loop")).unwrap();
+
+        let locked = a.join("b/locked");
+        mk(&locked.join("inner"));
+        std::fs::write(locked.join("inner/f"), "x").unwrap();
+        let no_search = a.join("b/no-search");
+        mk(&no_search.join("sub"));
+        std::fs::write(no_search.join("f"), "y").unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        std::fs::set_permissions(&no_search, std::fs::Permissions::from_mode(0o644)).unwrap();
+        vec![locked, no_search]
+    }
+
+    #[cfg(all(test, target_os = "linux"))]
+    fn same_tree(a: &Node, b: &Node) -> bool {
+        a.name == b.name
+            && a.size == b.size
+            && a.inode_device == b.inode_device
+            && a.depth == b.depth
+            && a.children.len() == b.children.len()
+            && a.children
+                .iter()
+                .zip(&b.children)
+                .all(|(x, y)| same_tree(x, y))
+    }
+
+    // The fd walker must give the same tree and the same errors as the
+    // `std::fs` one it replaces on Linux, under each flag that changes what
+    // gets stat'd or how.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn test_fd_walker_matches_std_walker() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let locked = build_mixed_tree(tmp.path());
+        // Root (or a filesystem ignoring modes) can read the locked dirs.
+        let modes_apply = std::fs::read_dir(&locked[0]).is_err();
+
+        type Setup = fn(&mut WalkData);
+        let setups: [(&str, Setup); 7] = [
+            ("time filters", |_| {}),
+            ("no filters", |w| {
+                w.filter_modified_time = None;
+                w.filter_accessed_time = None;
+                w.filter_changed_time = None;
+                w.has_any_filter = false;
+            }),
+            ("disk usage", |w| w.use_apparent_size = false),
+            ("filecount", |w| {
+                w.filter_modified_time = None;
+                w.filter_accessed_time = None;
+                w.filter_changed_time = None;
+                w.has_any_filter = false;
+                w.by_filecount = true;
+            }),
+            ("follow links", |w| w.follow_links = true),
+            ("hidden", |w| w.ignore_hidden = true),
+            ("one filesystem", |w| {
+                let dev = std::os::unix::fs::MetadataExt::dev(&std::fs::metadata(".").unwrap());
+                w.allowed_filesystems.insert(dev);
+            }),
+        ];
+        for (label, setup) in setups {
+            let mut results = Vec::new();
+            for opener in [(|| Opener::Std) as fn() -> Opener, root_opener] {
+                let mut walkdata = create_walker(true);
+                setup(&mut walkdata);
+                let mut roots = HashSet::new();
+                roots.insert(tmp.path().to_path_buf());
+                let nodes = walk_roots(roots, &walkdata, opener);
+                let errors = walkdata.errors.lock().unwrap();
+                let errors = (
+                    errors.no_permissions.clone(),
+                    errors.file_not_found.clone(),
+                    errors.unknown_error.clone(),
+                );
+                results.push((nodes, errors));
+            }
+            let (std_nodes, std_errors) = &results[0];
+            let (fd_nodes, fd_errors) = &results[1];
+            assert_eq!(std_nodes.len(), 1, "{label}");
+            assert_eq!(fd_nodes.len(), 1, "{label}");
+            assert!(
+                same_tree(&std_nodes[0], &fd_nodes[0]),
+                "{label}: std {:#?}\nfd {:#?}",
+                std_nodes[0],
+                fd_nodes[0]
+            );
+            assert_eq!(std_errors, fd_errors, "{label}");
+            // "locked" is reported as unreadable, and what's inside
+            // "no-search" as not found.
+            if modes_apply {
+                assert!(!fd_errors.0.is_empty(), "{label}: {fd_errors:?}");
+                assert!(!fd_errors.1.is_empty(), "{label}: {fd_errors:?}");
+            }
+        }
+
+        for dir in locked {
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+
+    // A file root, a missing root and a symlink root go through the fd
+    // walker's fallback stat rather than its open.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn test_fd_walker_matches_std_walker_on_odd_roots() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("file");
+        std::fs::write(&file, vec![0u8; 3000]).unwrap();
+        let dir = tmp.path().join("dir");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("f"), "x").unwrap();
+        let link = tmp.path().join("link");
+        std::os::unix::fs::symlink(&dir, &link).unwrap();
+        let file_link = tmp.path().join("file-link");
+        std::os::unix::fs::symlink(&file, &file_link).unwrap();
+        let missing = tmp.path().join("missing");
+
+        for root in [file, link, file_link, missing] {
+            let mut results = Vec::new();
+            for opener in [(|| Opener::Std) as fn() -> Opener, root_opener] {
+                let walkdata = create_walker(true);
+                let roots = HashSet::from([root.clone()]);
+                let nodes = walk_roots(roots, &walkdata, opener);
+                let not_found = walkdata.errors.lock().unwrap().file_not_found.clone();
+                results.push((nodes, not_found));
+            }
+            assert_eq!(results[0].0.len(), results[1].0.len(), "{root:?}");
+            for (a, b) in results[0].0.iter().zip(&results[1].0) {
+                assert!(same_tree(a, b), "{root:?}: {a:#?} vs {b:#?}");
+            }
+            assert_eq!(results[0].1, results[1].1, "{root:?}");
+        }
     }
 
     #[cfg(unix)]
