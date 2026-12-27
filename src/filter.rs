@@ -134,7 +134,7 @@ fn always_add_children<'a>(
             .children
             .iter()
             .filter(|c| match display_data.min_size {
-                Some(ms) => c.size > ms as u64,
+                Some(ms) => c.size >= ms as u64,
                 None => !display_data.using_a_filter || c.name.is_file() || c.size > 0,
             })
             .filter(|c| {
@@ -231,5 +231,55 @@ fn handle_duplicate_top_level_names(top_level_nodes: Vec<Node>, short_paths: boo
         new_top_nodes
     } else {
         top_level_nodes
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn node(name: &str, size: u64, depth: usize, children: Vec<Node>) -> Node {
+        Node {
+            name: PathBuf::from(name),
+            size,
+            children,
+            inode_device: None,
+            depth,
+        }
+    }
+
+    fn agg_data(min_size: Option<usize>) -> AggregateData {
+        AggregateData {
+            min_size,
+            only_dir: false,
+            only_file: false,
+            number_of_lines: 10,
+            depth: usize::MAX,
+            using_a_filter: false,
+            short_paths: true,
+            follow_links: false,
+        }
+    }
+
+    #[test]
+    fn test_min_size_keeps_entries_of_exactly_that_size() {
+        // -z is the minimum size to include: an entry of exactly that size
+        // used to be left out
+        let root = node(
+            "r",
+            12288 + 12287 + 12289,
+            0,
+            vec![
+                node("r/exact", 12288, 1, vec![]),
+                node("r/smaller", 12287, 1, vec![]),
+                node("r/bigger", 12289, 1, vec![]),
+            ],
+        );
+        let tree = get_biggest(vec![root], agg_data(Some(12288)), &None, HashSet::new());
+        let names: Vec<_> = tree.children.iter().map(|c| c.name.clone()).collect();
+        assert_eq!(
+            names,
+            vec![PathBuf::from("r/bigger"), PathBuf::from("r/exact")]
+        );
     }
 }
