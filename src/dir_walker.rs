@@ -350,7 +350,7 @@ fn ignore_file(
         return true;
     }
 
-    let is_dot_file = entry.file_name().to_str().unwrap_or("").starts_with('.');
+    let is_dot_file = is_hidden(entry);
 
     if !walk_data.allowed_filesystems.is_empty()
         && let Some((_size, Some((_id, dev)), _gunk)) = metadata
@@ -414,6 +414,11 @@ fn ignore_file(
     }
 
     is_dot_file && walk_data.ignore_hidden
+}
+
+// Dot-files, including ones whose names aren't valid UTF-8.
+fn is_hidden(entry: &DirEntry) -> bool {
+    entry.file_name().as_encoded_bytes().starts_with(b".")
 }
 
 fn walk_dir<'scope>(
@@ -552,7 +557,7 @@ fn process_entry<'scope>(
         if ignore_file(entry, &path, file_type, prefetched.as_ref(), walk_data) {
             return None;
         }
-    } else if walk_data.ignore_hidden && entry.file_name().to_str().unwrap_or("").starts_with('.') {
+    } else if walk_data.ignore_hidden && is_hidden(entry) {
         return None;
     }
     let data = entry.file_type().ok()?;
@@ -731,7 +736,9 @@ fn record_error(failed: &Error, dir: &Path, walk_data: &WalkData) {
                 .insert(dir.to_string_lossy().into());
         }
         std::io::ErrorKind::NotFound => {
-            editable_error.file_not_found.insert(failed.to_string());
+            editable_error
+                .file_not_found
+                .insert(dir.to_string_lossy().into());
         }
         std::io::ErrorKind::Interrupted => {
             editable_error.interrupted_error += 1;
@@ -1102,5 +1109,47 @@ mod tests {
             "expected no_permissions to contain {locked:?}, got {:?}",
             errors.no_permissions
         );
+    }
+
+    #[test]
+    fn test_record_error_not_found_records_path() {
+        // A NotFound from read_dir (the dir vanished after its stat) must
+        // record the path, not the error text.
+        let walkdata = create_walker(true);
+        let dir = PathBuf::from("gone/dir");
+        let err = Error::from(std::io::ErrorKind::NotFound);
+        record_error(&err, &dir, &walkdata);
+        let errors = walkdata.errors.lock().unwrap();
+        assert!(
+            errors.file_not_found.contains("gone/dir"),
+            "got {:?}",
+            errors.file_not_found
+        );
+        assert_eq!(errors.file_not_found.len(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_ignore_hidden_non_utf8_name() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join(OsStr::from_bytes(b".\xff")), "x").unwrap();
+        std::fs::write(tmp.path().join("visible"), "y").unwrap();
+
+        for has_any_filter in [false, true] {
+            let mut walkdata = create_walker(true);
+            walkdata.ignore_hidden = true;
+            walkdata.has_any_filter = has_any_filter;
+            walkdata.filter_modified_time = None;
+            walkdata.filter_accessed_time = None;
+            walkdata.filter_changed_time = None;
+            let mut roots = HashSet::new();
+            roots.insert(tmp.path().to_path_buf());
+            let result = walk_it(roots, &walkdata);
+            let names: Vec<_> = result[0].children.iter().map(|c| c.name.clone()).collect();
+            assert_eq!(names, vec![tmp.path().join("visible")], "filter={has_any_filter}");
+        }
     }
 }
