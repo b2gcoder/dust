@@ -66,3 +66,29 @@ fn test_apparent_size_counts_hard_links_once() {
     let kids = v["children"].as_array().unwrap();
     assert_eq!(kids.len(), 1, "only one of the links is kept: {v}");
 }
+
+#[test]
+fn test_filetime_before_epoch_is_not_mirrored() {
+    use std::time::{Duration, SystemTime};
+    let dir = TempDir::new().unwrap();
+    let m = dir.path().join("M");
+    fs::create_dir(&m).unwrap();
+    let old = m.join("old");
+    fs::write(&old, "x").unwrap();
+    // 1960-01-01T00:00:00Z
+    let t = SystemTime::UNIX_EPOCH - Duration::from_secs(315_619_200);
+    fs::File::options()
+        .write(true)
+        .open(&old)
+        .unwrap()
+        .set_modified(t)
+        .unwrap();
+
+    let v = run_json(dir.path(), &["-m", "m", "M"]);
+    let shown = size_of(&v, "M/old");
+    // Clamped to the epoch (1969-12-31 in timezones west of UTC), not 1979.
+    assert!(
+        shown.starts_with("1970-01-01") || shown.starts_with("1969-12-31"),
+        "got {shown}"
+    );
+}

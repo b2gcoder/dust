@@ -91,9 +91,9 @@ fn node_from_tuple(
         1
     } else if by_filetime.is_some() {
         match by_filetime {
-            Some(FileTime::Modified) => data.2.0.unsigned_abs(),
-            Some(FileTime::Accessed) => data.2.1.unsigned_abs(),
-            Some(FileTime::Changed) => data.2.2.unsigned_abs(),
+            Some(FileTime::Modified) => timestamp_as_size(data.2.0),
+            Some(FileTime::Accessed) => timestamp_as_size(data.2.1),
+            Some(FileTime::Changed) => timestamp_as_size(data.2.2),
             None => unreachable!(),
         }
     } else {
@@ -107,6 +107,13 @@ fn node_from_tuple(
         inode_device,
         depth,
     }
+}
+
+// A Unix timestamp stored in `Node::size` under `-m`. Times before 1970 are
+// negative; clamp them to the epoch. `unsigned_abs` mirrored them into the
+// future (a 1960 mtime showed as 1979).
+fn timestamp_as_size(t: i64) -> u64 {
+    t.max(0) as u64
 }
 
 impl PartialEq for Node {
@@ -127,5 +134,18 @@ impl Ord for Node {
 impl PartialOrd for Node {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         Some(self.cmp(other))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_timestamp_before_epoch_clamps_to_zero() {
+        // 1960-01-01T00:00:00Z
+        assert_eq!(timestamp_as_size(-315_619_200), 0);
+        assert_eq!(timestamp_as_size(0), 0);
+        assert_eq!(timestamp_as_size(1_700_000_000), 1_700_000_000);
     }
 }
