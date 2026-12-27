@@ -295,6 +295,7 @@ fn main() {
 
     init_rayon(&threads_to_use).install(|| {
         let top_level_nodes = walk_it(simplified_dirs, &walk_data);
+        let any_root_read = !top_level_nodes.is_empty();
 
         let tree = match summarize_file_types {
             true => get_all_file_types(&top_level_nodes, number_of_lines, walk_data.by_filetime),
@@ -324,9 +325,11 @@ fn main() {
         let final_errors = walk_data.errors.lock().unwrap();
         print_any_errors(print_errors, &final_errors);
 
-        if tree.children.is_empty() && !final_errors.file_not_found.is_empty() {
-            std::process::exit(1)
-        } else {
+        // Like GNU du: show every path that could be read, and exit 1 if any
+        // path (an operand, or a file found while walking) could not be.
+        let any_not_found = !final_errors.file_not_found.is_empty();
+        drop(final_errors);
+        if any_root_read || !any_not_found {
             print_output(
                 config,
                 options,
@@ -336,6 +339,9 @@ fn main() {
                 terminal_width,
                 &target_dirs,
             )
+        }
+        if any_not_found {
+            process::exit(1)
         }
     });
 }
@@ -388,7 +394,13 @@ fn print_output(
             bars_on_right: config.get_bars_on_right(&options),
             classic: config.get_classic(&options),
             palette,
-            scanned_paths: target_dirs.to_vec(),
+            // Paths that do not exist were reported on stderr: the header
+            // names only the ones shown
+            scanned_paths: target_dirs
+                .iter()
+                .filter(|d| std::fs::symlink_metadata(d).is_ok())
+                .cloned()
+                .collect(),
         };
 
         draw_it(

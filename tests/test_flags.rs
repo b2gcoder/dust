@@ -309,6 +309,83 @@ pub fn test_with_bad_param() {
     assert!(stderr.contains("No such file or directory"));
 }
 
+/// Run dust and return (exit code, stdout, stderr)
+fn run_dust(args: &[&OsStr]) -> (Option<i32>, String, String) {
+    let mut cmd = cargo_bin_cmd!("dust");
+    cmd.arg("-P").args(args);
+    let output = cmd.output().unwrap();
+    (
+        output.status.code(),
+        String::from_utf8(output.stdout).unwrap(),
+        String::from_utf8(output.stderr).unwrap(),
+    )
+}
+
+#[test]
+pub fn test_missing_path_still_shows_the_others() {
+    // A missing path used to hide every other path when the tree shown had
+    // no children (an empty dir, or -d 0). Like du: show what could be read,
+    // report the rest and exit 1.
+    let dir = tempfile::tempdir().unwrap();
+    let a = dir.path().join("A");
+    let e = dir.path().join("E");
+    let missing = dir.path().join("nonexist");
+    std::fs::create_dir(&a).unwrap();
+    std::fs::write(a.join("x"), b"hi").unwrap();
+    std::fs::create_dir(&e).unwrap();
+
+    for classic in [true, false] {
+        for (extra, shown, name) in [
+            (vec!["-d", "0"], &a, "A"),
+            (vec![], &e, "E"),
+            (vec!["-d", "0"], &e, "E"),
+        ] {
+            let mut args: Vec<&OsStr> = vec![OsStr::new("-c")];
+            if classic {
+                args.push(OsStr::new("--classic"));
+            }
+            args.extend(extra.iter().map(OsStr::new));
+            args.push(shown.as_os_str());
+            args.push(missing.as_os_str());
+            let (code, stdout, stderr) = run_dust(&args);
+            assert_eq!(code, Some(1), "{stdout}{stderr}");
+            assert!(stderr.contains("No such file or directory"), "{stderr}");
+            assert!(stdout.contains(&format!("── {name}")), "{stdout}");
+            if !classic {
+                // The header names only the paths that exist
+                assert!(!stdout.contains("nonexist"), "{stdout}");
+            }
+        }
+    }
+
+    // No path at all could be read: nothing to show
+    let (code, stdout, _) = run_dust(&[OsStr::new("-c"), missing.as_os_str()]);
+    assert_eq!(code, Some(1));
+    assert_eq!(stdout, "");
+}
+
+#[cfg(unix)]
+#[test]
+pub fn test_broken_symlink_with_follow_links() {
+    let dir = tempfile::tempdir().unwrap();
+    let b = dir.path().join("B");
+    std::fs::create_dir(&b).unwrap();
+    std::os::unix::fs::symlink("nowhere", b.join("broken")).unwrap();
+    for style in ["--classic", "--theme=default"] {
+        let args = [
+            OsStr::new("-c"),
+            OsStr::new(style),
+            OsStr::new("-L"),
+            b.as_os_str(),
+        ];
+        let (code, stdout, stderr) = run_dust(&args);
+        // Like du -L: the broken link is an error, the dir is still shown
+        assert_eq!(code, Some(1), "{stdout}{stderr}");
+        assert!(stderr.contains("broken"), "{stderr}");
+        assert!(stdout.contains("── B"), "{stdout}");
+    }
+}
+
 #[test]
 pub fn test_hidden_flag() {
     // Check we can see the hidden file normally
