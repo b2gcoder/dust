@@ -184,12 +184,9 @@ pub fn draw_it(
         find_biggest_size_str(root_node, &idd.output_format)
     };
 
-    assert!(
-        terminal_width > num_chars_needed_on_left_most + 2,
-        "Not enough terminal width"
-    );
-
-    let allowed_width = terminal_width - num_chars_needed_on_left_most - 2;
+    // A terminal too narrow for the size column gets no room for names
+    // (they are trimmed to '…') rather than a panic
+    let allowed_width = terminal_width.saturating_sub(num_chars_needed_on_left_most + 2);
     let num_indent_chars = 3;
     let longest_string_length =
         find_longest_dir_name(root_node, num_indent_chars, allowed_width, &idd);
@@ -369,43 +366,50 @@ fn name_and_padding(
     display_data: &DisplayData,
 ) -> (String, String) {
     let name = get_printable_name(&node.name, display_data.initial.short_paths);
+    // The name is trimmed when even a tree this deep does not fit
+    let room = display_data
+        .longest_string_length
+        .saturating_sub(UnicodeWidthStr::width(indent) + 1);
+    let name = trim_to_width(name, room);
     let indent_and_name = format!("{indent} {name}");
     let width = UnicodeWidthStr::width(&*indent_and_name);
 
-    assert!(
-        display_data.longest_string_length >= width,
-        "Terminal width not wide enough to draw directory tree"
-    );
-
-    let padding = " ".repeat(display_data.longest_string_length - width);
+    let padding = " ".repeat(display_data.longest_string_length.saturating_sub(width));
     (name, padding)
 }
 
 fn maybe_trim_filename(name_in: String, indent: &str, display_data: &DisplayData) -> String {
     let indent_length = UnicodeWidthStr::width(indent);
-    assert!(
-        display_data.longest_string_length >= indent_length + 2,
-        "Terminal width not wide enough to draw directory tree"
-    );
+    let max_size = display_data
+        .longest_string_length
+        .saturating_sub(indent_length);
+    trim_to_width(name_in, max_size)
+}
 
-    let max_size = display_data.longest_string_length - indent_length;
-    if UnicodeWidthStr::width(&*name_in) > max_size {
-        // Truncate by display width, not by char count: wide characters (CJK,
-        // emoji) take 2 columns each, so taking 'n' chars can overflow the line.
-        let mut width_left = max_size - 2;
-        let mut name = String::new();
-        for c in name_in.chars() {
-            let char_width = UnicodeWidthChar::width(c).unwrap_or(0);
-            if char_width > width_left {
-                break;
-            }
-            width_left -= char_width;
-            name.push(c);
-        }
-        name + ".."
-    } else {
-        name_in
+/// Trim a name to `max_size` columns, marking the cut with '..', or with '…'
+/// when there is less room than that. A name is never trimmed away entirely,
+/// so a tree deeper than the terminal is wide gets lines that overflow
+/// instead of a panic.
+fn trim_to_width(name_in: String, max_size: usize) -> String {
+    if UnicodeWidthStr::width(&*name_in) <= max_size {
+        return name_in;
     }
+    if max_size < 2 {
+        return "…".to_string();
+    }
+    // Truncate by display width, not by char count: wide characters (CJK,
+    // emoji) take 2 columns each, so taking 'n' chars can overflow the line.
+    let mut width_left = max_size - 2;
+    let mut name = String::new();
+    for c in name_in.chars() {
+        let char_width = UnicodeWidthChar::width(c).unwrap_or(0);
+        if char_width > width_left {
+            break;
+        }
+        width_left -= char_width;
+        name.push(c);
+    }
+    name + ".."
 }
 
 pub fn format_string(
@@ -1221,5 +1225,97 @@ mod tests {
             let pad = " ".repeat(wide.chars().count() - narrow.chars().count());
             assert!(s.contains(&format!("{pad}{narrow} ")), "{s}");
         }
+    }
+
+    #[cfg(test)]
+    fn deep_tree(levels: usize) -> DisplayNode {
+        let mut path = PathBuf::from("deep");
+        let mut paths = vec![path.clone()];
+        for i in 1..=levels {
+            path = path.join(format!("d{i}"));
+            paths.push(path.clone());
+        }
+        let mut node = DisplayNode {
+            name: path.join("file"),
+            size: 5000,
+            children: vec![],
+        };
+        for p in paths.into_iter().rev() {
+            node = DisplayNode {
+                name: p,
+                size: 5000,
+                children: vec![node],
+            };
+        }
+        node
+    }
+
+    #[cfg(test)]
+    fn small_tree() -> DisplayNode {
+        let child = |name: &str, size| DisplayNode {
+            name: PathBuf::from(name),
+            size,
+            children: vec![],
+        };
+        DisplayNode {
+            name: PathBuf::from("somedir"),
+            size: 3000,
+            children: vec![
+                DisplayNode {
+                    name: PathBuf::from("somedir/a_rather_long_directory_name"),
+                    size: 2000,
+                    children: vec![child("somedir/a_rather_long_directory_name/f", 2000)],
+                },
+                child("somedir/ラウトは難しいです", 1000),
+                child("somedir/empty", 0),
+            ],
+        }
+    }
+
+    #[test]
+    fn test_narrow_terminals_do_not_panic() {
+        // Used to panic with 'Terminal width not wide enough to draw
+        // directory tree' or 'Not enough terminal width'
+        for (tree, shallow) in [(small_tree(), true), (deep_tree(40), false)] {
+            for classic in [true, false] {
+                for filetime in [false, true] {
+                    for no_bars in [false, true] {
+                        for width in 1..=40 {
+                            let mut idd = fake_initial();
+                            idd.classic = classic;
+                            if filetime {
+                                idd.by_filetime = Some(FileTime::Modified);
+                            }
+                            let s = draw_to_string(idd, &tree, no_bars, width);
+                            assert!(s.lines().count() >= tree_len(&tree));
+                            // Lines fit once the tree and the size column do
+                            if shallow && !filetime && width >= 20 {
+                                for line in s.lines() {
+                                    assert!(
+                                        UnicodeWidthStr::width(line) <= width,
+                                        "{width}: {line:?}"
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(test)]
+    fn tree_len(node: &DisplayNode) -> usize {
+        1 + node.children.iter().map(tree_len).sum::<usize>()
+    }
+
+    #[test]
+    fn test_trim_to_width() {
+        assert_eq!(trim_to_width("abc".into(), 3), "abc");
+        assert_eq!(trim_to_width("abcd".into(), 3), "a..");
+        assert_eq!(trim_to_width("abcd".into(), 2), "..");
+        assert_eq!(trim_to_width("abcd".into(), 1), "…");
+        assert_eq!(trim_to_width("abcd".into(), 0), "…");
+        assert_eq!(trim_to_width("ラウト".into(), 5), "ラ..");
     }
 }
