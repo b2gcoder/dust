@@ -103,9 +103,13 @@ After Scoop (or another Windows package manager), open a **new** terminal so `du
 
 Dust is meant to give you an instant overview of which directories are using disk space without requiring sort or head. Dust will print a maximum of one 'Did not have permissions message'.
 
-Dust will list a slightly-less-than-the-terminal-height number of the biggest subdirectories or files and will smartly recurse down the tree to find the larger ones. There is no need for a '-d' flag or a '-h' flag. The largest subdirectories will be colored.
+Dust will list a slightly-less-than-the-terminal-height number of the biggest subdirectories or files and will smartly recurse down the tree to find the larger ones. There is no need for a '-d' flag or a '-h' flag. The size of the largest entry at each level is shown in bold.
 
-The different colors on the bars: These represent the combined tree hierarchy & disk usage. The shades of grey are used to indicate which parent folder a subfolder belongs to. For instance, look at the above screenshot. `.steam` is a folder taking 44% of the space. From the `.steam` bar is a light grey line that goes up. All these folders are inside `.steam` so if you delete `.steam` all that stuff will be gone too.
+A header line above the tree shows the scanned path(s) and their total. Each row has one smooth bar, drawn in eighths of a character cell over a dim track, whose length is the entry's share of the total. Bars and percentages are colored on a gradient by that share: calm teal and green for small entries, amber in the middle and orange to red for the biggest. Percentages below 10% have one decimal place.
+
+Colors: dust uses 24-bit color when `COLORTERM` is `truecolor` or `24bit`, the 256-color palette when `TERM` contains `256color`, and the 16 basic colors otherwise. Colors are off when `NO_COLOR` is set, with `-c`, or when the output is not a terminal (use `-C` to force them). `--theme mono` keeps only bold and dim, with no hues. File names are colored from `LS_COLORS`.
+
+`--classic` (or `classic = true` in the config file) gives the original dust look instead: block bars where shades of grey show which parent folder a subfolder belongs to, square tree corners, and no header line. For instance, in the classic look a folder `.steam` taking 44% of the space has a light grey line going up from its bar: all the folders along that line are inside `.steam`, so if you delete `.steam` all that stuff will be gone too.
 
 If you are new to the tool I recommend to try tweaking the `-n` parameter. `dust -n 10`, `dust -n 50`.
 
@@ -131,7 +135,9 @@ Usage: dust -B (--bars-on-right - Percent bars moved to right side of screen)
 Usage: dust -i (Do not show hidden files)
 Usage: dust -c (No colors [monochrome])
 Usage: dust -C (Force colors)
-Usage: dust --dim (Dim the percent bars to reduce brightness on dark terminals)
+Usage: dust --dim (Dim the percent bars to reduce brightness on dark terminals: softer colors, or grey bars with --classic)
+Usage: dust --theme mono (Color theme: default [gradient colors] or mono [only bold and dim, no hues])
+Usage: dust --classic (The original dust look: block bars, square tree corners, no header line)
 Usage: dust -f (Count files instead of diskspace [Counts by inode, to include duplicate inodes use dust -f -s])
 Usage: dust -t (Group by filetype)
 Usage: dust -z 10M (min-size, Only include files larger than 10M)
@@ -141,7 +147,7 @@ Usage: dust -L (dereference-links - Treat sym links as directories and go into t
 Usage: dust -P (Disable the progress indicator)
 Usage: dust -T (Set the number of walker threads. Default is the CPU count. For high-latency storage like NFS or remote mounts, a higher count can speed up the walk by overlapping more concurrent stat calls.)
 Usage: dust -R (For screen readers. Removes bars/symbols. Adds new column: depth level. (May want to use -p for full path too))
-Usage: dust --skip-total (No total row will be displayed)
+Usage: dust --skip-total (No total row or header line will be displayed)
 Usage: dust -z 40000/30MB/20kib (Exclude output files/directories below size 40000 bytes / 30MB / 20KiB)
 Usage: dust -j (Prints JSON representation of directories, try: dust -j  | jq)
 Usage: dust --files0-from=FILE (Read NUL-terminated file paths from FILE; if FILE is '-', read from stdin)
