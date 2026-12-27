@@ -453,7 +453,7 @@ fn walk_dir<'scope>(
         Ok(m) => (
             m.is_dir(),
             m.is_file(),
-            tuple_from_metadata(m, walk_data.use_apparent_size),
+            tuple_from_metadata(&pending.dir, m, walk_data.use_apparent_size),
         ),
         Err(_) => (false, false, None),
     };
@@ -1181,7 +1181,11 @@ mod tests {
             roots.insert(tmp.path().to_path_buf());
             let result = walk_it(roots, &walkdata);
             let names: Vec<_> = result[0].children.iter().map(|c| c.name.clone()).collect();
-            assert_eq!(names, vec![tmp.path().join("visible")], "filter={has_any_filter}");
+            assert_eq!(
+                names,
+                vec![tmp.path().join("visible")],
+                "filter={has_any_filter}"
+            );
         }
     }
 }

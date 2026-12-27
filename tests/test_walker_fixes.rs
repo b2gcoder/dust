@@ -37,15 +37,11 @@ fn find<'a>(v: &'a Value, name: &str) -> Option<&'a Value> {
     if v["name"] == name {
         return Some(v);
     }
-    v["children"]
-        .as_array()?
-        .iter()
-        .find_map(|c| find(c, name))
+    v["children"].as_array()?.iter().find_map(|c| find(c, name))
 }
 
 fn size_of(v: &Value, name: &str) -> String {
-    find(v, name)
-        .unwrap_or_else(|| panic!("{name} not in {v}"))["size"]
+    find(v, name).unwrap_or_else(|| panic!("{name} not in {v}"))["size"]
         .as_str()
         .unwrap()
         .to_string()

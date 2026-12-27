@@ -28,14 +28,17 @@ pub fn get_metadata<P: AsRef<Path>>(
         path.as_ref().symlink_metadata()
     };
     match metadata {
-        Ok(md) => tuple_from_metadata(&md, use_apparent_size),
+        Ok(md) => tuple_from_metadata(path.as_ref(), &md, use_apparent_size),
         Err(_e) => None,
     }
 }
 
-/// Extract the data tuple from an already-fetched `Metadata`, no syscall.
+/// Extract the data tuple from an already-fetched `Metadata` of `path`. No
+/// syscall, except one `statfs` per device for the rare file whose block
+/// count looks inflated (see below).
 #[cfg(target_family = "unix")]
 pub fn tuple_from_metadata(
+    path: &Path,
     md: &std::fs::Metadata,
     use_apparent_size: bool,
 ) -> Option<MetadataTuple> {
@@ -52,6 +55,8 @@ pub fn tuple_from_metadata(
         // To avoid overestimating disk usage, cap the allocated size to what the
         // file should occupy based on the file system I/O block size (blksize).
         // Related: https://github.com/bootandy/dust/issues/295
+        // Elsewhere a large block count is real (fallocate, preallocation), so
+        // the cap only applies on NTFS-like filesystems, as `du` would agree.
         let blksize = md.blksize();
         let target_size = file_size.div_ceil(blksize) * blksize;
         let reported_size = md.blocks() * get_block_size();
@@ -59,7 +64,7 @@ pub fn tuple_from_metadata(
         // File systems can pre-allocate more space for a file than what would be necessary
         let pre_allocation_buffer = blksize * 65536;
         let max_size = target_size + pre_allocation_buffer;
-        let allocated_size = if reported_size > max_size {
+        let allocated_size = if reported_size > max_size && is_ntfs_like(path, md.dev()) {
             target_size
         } else {
             reported_size
@@ -70,6 +75,51 @@ pub fn tuple_from_metadata(
             (md.mtime(), md.atime(), md.ctime()),
         ))
     }
+}
+
+// Whether `path`'s filesystem may report inflated block counts (NTFS via
+// ntfs-3g/fuseblk or ntfs3). Looked up once per device.
+#[cfg(target_os = "linux")]
+fn is_ntfs_like(path: &Path, dev: u64) -> bool {
+    use rustc_hash::FxHashMap;
+    use std::sync::{Mutex, OnceLock};
+
+    static NTFS_LIKE: OnceLock<Mutex<FxHashMap<u64, bool>>> = OnceLock::new();
+    let cache = NTFS_LIKE.get_or_init(Default::default);
+    let cached = cache.lock().unwrap().get(&dev).copied();
+    cached.unwrap_or_else(|| {
+        let ntfs_like = filesystem_is_ntfs_like(path);
+        cache.lock().unwrap().insert(dev, ntfs_like);
+        ntfs_like
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn filesystem_is_ntfs_like(path: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    const NTFS_SB_MAGIC: u32 = 0x5346544e;
+    // ntfs-3g mounts as fuseblk; every FUSE filesystem shares this magic.
+    const FUSE_SUPER_MAGIC: u32 = 0x65735546;
+    const NTFS3_SUPER_MAGIC: u32 = 0x7366746e;
+
+    let Ok(path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
+    let mut fs: libc::statfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statfs(path.as_ptr(), &mut fs) } != 0 {
+        return false;
+    }
+    // f_type is signed on some targets; the magic numbers are all 32 bits.
+    matches!(
+        fs.f_type as u32,
+        NTFS_SB_MAGIC | FUSE_SUPER_MAGIC | NTFS3_SUPER_MAGIC
+    )
+}
+
+// Other Unixes: no cheap filesystem type check here, keep the old behavior.
+#[cfg(all(target_family = "unix", not(target_os = "linux")))]
+fn is_ntfs_like(_path: &Path, _dev: u64) -> bool {
+    true
 }
 
 #[cfg(target_family = "windows")]
@@ -204,7 +254,7 @@ pub fn get_metadata<P: AsRef<Path>>(
         path.symlink_metadata()
     };
     match metadata {
-        Ok(ref md) => tuple_from_metadata(md, use_apparent_size)
+        Ok(ref md) => tuple_from_metadata(path, md, use_apparent_size)
             .or_else(|| get_metadata_expensive(path, use_apparent_size)),
         _ => get_metadata_expensive(path, use_apparent_size),
     }
@@ -216,6 +266,7 @@ pub fn get_metadata<P: AsRef<Path>>(
 /// `Some` (that's the cheap branch the current code already takes).
 #[cfg(target_family = "windows")]
 pub fn tuple_from_metadata(
+    _path: &Path,
     md: &std::fs::Metadata,
     use_apparent_size: bool,
 ) -> Option<MetadataTuple> {
@@ -517,4 +568,30 @@ fn get_extents(path: &Path) -> Box<[(u64, u64)]> {
         offset += contig;
     }
     extents.into_boxed_slice()
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use std::os::fd::AsRawFd;
+
+    // A file preallocated past its end (fallocate --keep-size) really uses
+    // the space, so it must not be capped to its length off NTFS.
+    #[test]
+    fn test_preallocated_file_not_capped_off_ntfs() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pre");
+        std::fs::write(&path, "hi\n").unwrap();
+        let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        let len: i64 = 1 << 30;
+        let res = unsafe { libc::fallocate(file.as_raw_fd(), libc::FALLOC_FL_KEEP_SIZE, 0, len) };
+        if res != 0 || filesystem_is_ntfs_like(&path) {
+            // No fallocate (or space) here, or the temp dir is on NTFS.
+            return;
+        }
+        let (size, _, _) = get_metadata(&path, false, false).unwrap();
+        assert!(size >= len as u64, "allocated size {size} was capped");
+        let (apparent, _, _) = get_metadata(&path, true, false).unwrap();
+        assert_eq!(apparent, 3);
+    }
 }
