@@ -116,3 +116,49 @@ fn test_filecount_file_root_counts_one() {
     let v = run_json(dir.path(), &["-f", "somefile"]);
     assert_eq!(size_of(&v, "somefile"), "1", "{v}");
 }
+
+#[test]
+fn test_follow_links_skips_loops() {
+    let dir = TempDir::new().unwrap();
+    // Two links to `.`: without loop detection this never finishes.
+    let lp2 = dir.path().join("LP2");
+    fs::create_dir(&lp2).unwrap();
+    fs::write(lp2.join("f"), "x").unwrap();
+    std::os::unix::fs::symlink(".", lp2.join("s1")).unwrap();
+    std::os::unix::fs::symlink(".", lp2.join("s2")).unwrap();
+    // A loop through two directories.
+    let a = dir.path().join("A");
+    let b = dir.path().join("B");
+    fs::create_dir(&a).unwrap();
+    fs::create_dir(&b).unwrap();
+    fs::write(b.join("g"), "y").unwrap();
+    std::os::unix::fs::symlink("../B", a.join("toB")).unwrap();
+    std::os::unix::fs::symlink("../A", b.join("toA")).unwrap();
+
+    let (stdout, stderr) = run_in(dir.path(), &["-L", "-f", "-j", "LP2"]);
+    assert!(stderr.is_empty(), "loops are skipped silently: {stderr}");
+    let v: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(size_of(&v, "LP2"), "1", "{v}");
+    assert_eq!(v["children"].as_array().unwrap().len(), 1, "{v}");
+
+    let (stdout, stderr) = run_in(dir.path(), &["-L", "-f", "-j", "A"]);
+    assert!(stderr.is_empty(), "loops are skipped silently: {stderr}");
+    let v: Value = serde_json::from_str(&stdout).unwrap();
+    // A -> toB (= B, holding g) -> toA (= A, a loop: skipped).
+    assert_eq!(size_of(&v, "A"), "1", "{v}");
+    assert_eq!(size_of(&v, "A/toB/g"), "1", "{v}");
+    assert!(find(&v, "A/toB/toA").is_none(), "{v}");
+}
+
+#[test]
+fn test_follow_links_self_link_no_bogus_error() {
+    let dir = TempDir::new().unwrap();
+    let lp = dir.path().join("LP");
+    fs::create_dir(&lp).unwrap();
+    fs::write(lp.join("f"), "x").unwrap();
+    std::os::unix::fs::symlink(".", lp.join("self")).unwrap();
+    let (stdout, stderr) = run_in(dir.path(), &["-L", "LP"]);
+    assert!(stderr.is_empty(), "{stderr}");
+    assert!(!stdout.contains("No such file"), "{stdout}");
+    assert!(!stdout.contains("self"), "{stdout}");
+}

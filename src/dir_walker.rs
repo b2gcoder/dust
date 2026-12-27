@@ -416,6 +416,24 @@ fn ignore_file(
     is_dot_file && walk_data.ignore_hidden
 }
 
+// Whether `pending`'s (inode, device) matches one of its ancestors'. Every
+// ancestor cached its stat before spawning children, so this walks the parent
+// chain without locks or syscalls. Only called for followed symlinks, the
+// only way into a loop.
+fn is_ancestor(pending: &PendingDir, tuple: Option<MetadataTuple>) -> bool {
+    let Some(id) = tuple.and_then(|t| t.1) else {
+        return false;
+    };
+    let mut ancestor = pending.parent.as_deref();
+    while let Some(a) = ancestor {
+        if a.cached_metadata.get().copied().flatten().and_then(|t| t.1) == Some(id) {
+            return true;
+        }
+        ancestor = a.parent.as_deref();
+    }
+    false
+}
+
 // Dot-files, including ones whose names aren't valid UTF-8.
 fn is_hidden(entry: &DirEntry) -> bool {
     entry.file_name().as_encoded_bytes().starts_with(b".")
@@ -441,7 +459,15 @@ fn walk_dir<'scope>(
     };
     let _ = pending.cached_metadata.set(tuple);
 
-    if is_dir_path {
+    // Under `-L` a followed link can lead back to a directory we are already
+    // inside. Don't list it again: like `du -L`, skip the loop silently. Its
+    // childless Node is dropped by `clean_inodes`, which has already seen
+    // the ancestor's inode.
+    let is_loop = pending.is_symlink && is_dir_path && is_ancestor(&pending, tuple);
+
+    if is_loop {
+        // Nothing to list.
+    } else if is_dir_path {
         // EINTR is the only retryable error. Looping iteratively (rather than
         // recursing on retry, like the old code) keeps stack depth O(1).
         loop {
