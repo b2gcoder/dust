@@ -7,30 +7,28 @@ use crate::dir_walker::Operator;
 use crate::platform;
 use regex::Regex;
 
+/// Drops roots that are the same as, or inside, another root, so nothing is
+/// walked twice. Roots are compared by their canonical path, so `.` and
+/// `../here` (or a symlink and its target) count as the same root; the
+/// spelling the user gave first is the one kept for display.
 pub fn simplify_dir_names<P: AsRef<Path>>(dirs: &[P]) -> HashSet<PathBuf> {
-    let mut top_level_names: HashSet<PathBuf> = HashSet::with_capacity(dirs.len());
+    // (normalized as given, canonical) for each root kept so far.
+    let mut top_level: Vec<(PathBuf, PathBuf)> = Vec::with_capacity(dirs.len());
 
     for t in dirs {
-        let top_level_name = normalize_path(t);
-        let mut can_add = true;
-        let mut to_remove: Vec<PathBuf> = Vec::new();
+        let name = normalize_path(t);
+        let canonical = std::fs::canonicalize(&name).unwrap_or_else(|_| name.clone());
 
-        for tt in top_level_names.iter() {
-            if is_a_parent_of(&top_level_name, tt) {
-                to_remove.push(tt.to_path_buf());
-            } else if is_a_parent_of(tt, &top_level_name) {
-                can_add = false;
-            }
-        }
-        for r in to_remove {
-            top_level_names.remove(&r);
-        }
-        if can_add {
-            top_level_names.insert(top_level_name);
+        let covered = top_level
+            .iter()
+            .any(|(_, tt)| *tt == canonical || is_a_parent_of(tt.as_path(), canonical.as_path()));
+        if !covered {
+            top_level.retain(|(_, tt)| !is_a_parent_of(canonical.as_path(), tt.as_path()));
+            top_level.push((name, canonical));
         }
     }
 
-    top_level_names
+    top_level.into_iter().map(|(name, _)| name).collect()
 }
 
 #[cfg(target_family = "windows")]
@@ -182,6 +180,26 @@ mod tests {
         correct.insert(PathBuf::from("src"));
         correct.insert(PathBuf::from("src_v2"));
         assert_eq!(simplify_dir_names(&["src/", "src_v2"]), correct);
+    }
+
+    #[test]
+    fn test_simplify_dir_overlap_spelled_differently() {
+        let tmp = tempfile::tempdir().unwrap();
+        let a = tmp.path().join("A");
+        std::fs::create_dir_all(a.join("sub")).unwrap();
+        let a_s = a.to_str().unwrap();
+        let sub_s = a.join("sub").to_str().unwrap().to_string();
+        let sub_dotted = format!("{a_s}/sub/../sub");
+
+        let only_a: HashSet<PathBuf> = [a.clone()].into_iter().collect();
+        // A child of a root, spelled through `..`.
+        assert_eq!(simplify_dir_names(&[a_s, sub_dotted.as_str()]), only_a);
+        // The child first, then the parent.
+        assert_eq!(simplify_dir_names(&[sub_s.as_str(), a_s]), only_a);
+        // The same dir twice, spelled two ways: the first spelling is kept.
+        let dotted_a = format!("{a_s}/sub/..");
+        let expected: HashSet<PathBuf> = [PathBuf::from(&dotted_a)].into_iter().collect();
+        assert_eq!(simplify_dir_names(&[dotted_a.as_str(), a_s]), expected);
     }
 
     #[test]

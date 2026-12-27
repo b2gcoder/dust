@@ -158,3 +158,21 @@ fn test_follow_links_self_link_no_bogus_error() {
     assert!(!stdout.contains("No such file"), "{stdout}");
     assert!(!stdout.contains("self"), "{stdout}");
 }
+
+#[test]
+fn test_overlapping_roots_spelled_differently() {
+    let dir = TempDir::new().unwrap();
+    let a = dir.path().join("A");
+    fs::create_dir_all(a.join("sub")).unwrap();
+    fs::write(a.join("sub").join("f"), vec![1u8; 100_000]).unwrap();
+
+    let alone = run_json(&a, &["-s", "-o", "b", "."]);
+    for args in [[".", "sub"], ["sub", "."]] {
+        let mut all = vec!["-s", "-o", "b"];
+        all.extend_from_slice(&args);
+        let v = run_json(&a, &all);
+        // One root, `.`, not two roots and a double-counted total.
+        assert_eq!(v["name"], ".", "{args:?}: {v}");
+        assert_eq!(v["size"], alone["size"], "{args:?}: {v}");
+    }
+}
