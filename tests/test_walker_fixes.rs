@@ -92,3 +92,27 @@ fn test_filetime_before_epoch_is_not_mirrored() {
         "got {shown}"
     );
 }
+
+#[test]
+fn test_filecount_follow_links_counts_linked_file_once() {
+    let dir = TempDir::new().unwrap();
+    let l = dir.path().join("L");
+    fs::create_dir(&l).unwrap();
+    fs::write(l.join("real"), "a").unwrap();
+    std::os::unix::fs::symlink("real", l.join("lnk")).unwrap();
+
+    let v = run_json(dir.path(), &["-f", "-L", "L"]);
+    assert_eq!(size_of(&v, "L"), "1", "{v}");
+    // The link and its target are one file: only one of them is kept.
+    let kids = v["children"].as_array().unwrap();
+    assert_eq!(kids.len(), 1, "{v}");
+    assert_eq!(kids[0]["size"], "1", "{v}");
+}
+
+#[test]
+fn test_filecount_file_root_counts_one() {
+    let dir = TempDir::new().unwrap();
+    fs::write(dir.path().join("somefile"), "a").unwrap();
+    let v = run_json(dir.path(), &["-f", "somefile"]);
+    assert_eq!(size_of(&v, "somefile"), "1", "{v}");
+}

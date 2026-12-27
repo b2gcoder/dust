@@ -515,7 +515,9 @@ fn walk_dir<'scope>(
         editable_error.file_not_found.insert(bad_file);
     }
 
-    finalize_chain(pending, walk_data);
+    // A file root, or a symlink to a file under `-L`, also comes through
+    // here: build its Node as a file so `-f` counts it.
+    finalize_chain(pending, is_file_path, walk_data);
 }
 
 // Returns the file's Node when the entry is a file (so the caller can
@@ -680,7 +682,10 @@ fn process_entry<'scope>(
 //   2. pending hits 0 and parent is None: this is the synthetic outer
 //      created in `walk_it`. Its `children` now holds the finished root
 //      Node; `walk_it` drains it after `rayon::scope` returns.
-fn finalize_chain(mut pending: Arc<PendingDir>, walk_data: &WalkData) {
+//
+// `is_file` says whether the first `pending` is really a file (a file root, or
+// a symlink to a file under `-L`). Every level above it is a directory.
+fn finalize_chain(mut pending: Arc<PendingDir>, mut is_file: bool, walk_data: &WalkData) {
     let mut node_to_push: Option<Node> = None;
     loop {
         // Single critical section per directory: push the prior level's
@@ -715,10 +720,11 @@ fn finalize_chain(mut pending: Arc<PendingDir>, walk_data: &WalkData) {
             children,
             cached,
             pending.is_symlink,
-            false,
+            is_file,
             pending.depth,
             walk_data,
         );
+        is_file = false;
         pending = parent;
     }
 }
