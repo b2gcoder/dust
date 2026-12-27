@@ -143,8 +143,10 @@ impl DrawData<'_> {
             Box::new(self.percent_bar.chars().rev())
         };
 
+        // The first 'num_not_my_bar' cells are not this node's share. Test
+        // before counting the cell, or every bar is one block too long (and
+        // an empty entry gets a block).
         for c in itr {
-            num_not_my_bar -= 1;
             if num_not_my_bar <= 0 {
                 new_bar.push(BLOCKS[0]);
             } else if c == BLOCKS[0] {
@@ -152,6 +154,7 @@ impl DrawData<'_> {
             } else {
                 new_bar.push(c);
             }
+            num_not_my_bar -= 1;
         }
         if self.display_data.initial.bars_on_right {
             new_bar
@@ -1004,19 +1007,19 @@ mod tests {
         let disp = &get_fake_display_data(20);
         let (dd, n) = build_draw_data(disp, 11);
         let bar = dd.generate_bar(&n, 2);
-        assert_eq!(bar, "███████░░░░░░");
+        assert_eq!(bar, "██████░░░░░░░");
     }
     #[test]
     fn test_draw_data3() {
         let mut disp = get_fake_display_data(20);
         let (dd, n) = build_draw_data(&disp, 11);
         let bar = dd.generate_bar(&n, 3);
-        assert_eq!(bar, "███████▒▒▒▒▒▒");
+        assert_eq!(bar, "██████▒▒▒▒▒▒▒");
 
         disp.initial.bars_on_right = true;
         let (dd, n) = build_draw_data(&disp, 11);
         let bar = dd.generate_bar(&n, 3);
-        assert_eq!(bar, "▒▒▒▒▒▒███████")
+        assert_eq!(bar, "▒▒▒▒▒▒▒██████")
     }
     #[test]
     fn test_draw_data4() {
@@ -1024,9 +1027,37 @@ mod tests {
         let (dd, n) = build_draw_data(disp, 10);
         // After 4 we have no more levels of shading so 4+ is the same
         let bar = dd.generate_bar(&n, 4);
-        assert_eq!(bar, "████▓▓▓▓▓▓▓▓▓");
+        assert_eq!(bar, "███▓▓▓▓▓▓▓▓▓▓");
         let bar = dd.generate_bar(&n, 5);
-        assert_eq!(bar, "████▓▓▓▓▓▓▓▓▓");
+        assert_eq!(bar, "███▓▓▓▓▓▓▓▓▓▓");
+    }
+
+    #[test]
+    fn test_draw_data_empty_entry() {
+        // A 0% entry used to get one block: bars were one block too long
+        let disp = &get_fake_display_data(20);
+        let (dd, mut n) = build_draw_data(disp, 0);
+        n.size = 0;
+        assert_eq!(dd.generate_bar(&n, 1), "             ");
+        assert_eq!(dd.generate_bar(&n, 2), "░░░░░░░░░░░░░");
+        let mut disp = get_fake_display_data(20);
+        disp.initial.bars_on_right = true;
+        let (dd, mut n) = build_draw_data(&disp, 0);
+        n.size = 0;
+        assert_eq!(dd.generate_bar(&n, 3), "▒▒▒▒▒▒▒▒▒▒▒▒▒");
+    }
+
+    #[test]
+    fn test_format_str_modern_empty_entry() {
+        // A zero size entry gets only the track, no sliver
+        let n = DisplayNode {
+            name: PathBuf::from("/empty"),
+            size: 0,
+            children: vec![],
+        };
+        let data = get_fake_modern_display_data(20);
+        let s = format_string(&n, "├──", "██████████", false, &data);
+        assert_eq!(s, "   0B ├── empty             ──────────  0.0%");
     }
 
     #[test]
