@@ -173,7 +173,13 @@ pub fn draw_it(
         let max_size = root_node.size;
         max_size.separate_with_commas().chars().count()
     } else if idd.by_filetime.is_some() {
-        FILETIME_SHOW_LENGTH
+        // Years after 9999 print as '+11476-..', longer than the usual width
+        max(
+            FILETIME_SHOW_LENGTH,
+            find_biggest_size_str_by(root_node, &|size| {
+                get_pretty_file_modified_time(size as i64)
+            }),
+        )
     } else {
         find_biggest_size_str(root_node, &idd.output_format)
     };
@@ -233,11 +239,14 @@ pub fn draw_it(
 }
 
 fn find_biggest_size_str(node: &DisplayNode, output_format: &str) -> usize {
-    let mut mx = human_readable_number(node.size, output_format)
-        .chars()
-        .count();
+    find_biggest_size_str_by(node, &|size| human_readable_number(size, output_format))
+}
+
+/// The widest size column of the tree, with `text` turning a size into its text
+fn find_biggest_size_str_by(node: &DisplayNode, text: &dyn Fn(u64) -> String) -> usize {
+    let mut mx = text(node.size).chars().count();
     for n in node.children.iter() {
-        mx = max(mx, find_biggest_size_str(n, output_format));
+        mx = max(mx, find_biggest_size_str_by(n, text));
     }
     mx
 }
@@ -466,7 +475,9 @@ fn size_text(size: u64, display_data: &DisplayData) -> String {
 
 fn get_pretty_size(node: &DisplayNode, is_biggest: bool, display_data: &DisplayData) -> String {
     let output = size_text(node.size, display_data);
-    let spaces_to_add = display_data.num_chars_needed_on_left_most - output.chars().count();
+    let spaces_to_add = display_data
+        .num_chars_needed_on_left_most
+        .saturating_sub(output.chars().count());
     let output = " ".repeat(spaces_to_add) + output.as_str();
 
     if is_biggest && display_data.initial.colors_on {
@@ -785,7 +796,18 @@ mod tests {
 
     #[cfg(test)]
     fn get_fake_display_data(longest_string_length: usize) -> DisplayData {
-        let initial = InitialDisplayData {
+        DisplayData {
+            initial: fake_initial(),
+            num_chars_needed_on_left_most: 5,
+            base_size: 2_u64.pow(12), // 4.0K
+            longest_string_length,
+            ls_colors: LsColors::from_env().unwrap_or_default(),
+        }
+    }
+
+    #[cfg(test)]
+    fn fake_initial() -> InitialDisplayData {
+        InitialDisplayData {
             short_paths: true,
             is_reversed: false,
             colors_on: false,
@@ -798,14 +820,20 @@ mod tests {
             classic: true,
             palette: Palette::plain(),
             scanned_paths: vec![],
-        };
-        DisplayData {
-            initial,
-            num_chars_needed_on_left_most: 5,
-            base_size: 2_u64.pow(12), // 4.0K
-            longest_string_length,
-            ls_colors: LsColors::from_env().unwrap_or_default(),
         }
+    }
+
+    /// Run draw_it on a tree and return what it printed
+    #[cfg(test)]
+    fn draw_to_string(
+        idd: InitialDisplayData,
+        root: &DisplayNode,
+        no_bars: bool,
+        width: usize,
+    ) -> String {
+        let mut out = Vec::new();
+        draw_it(idd, root, no_bars, width, false, &mut out).unwrap();
+        String::from_utf8(out).unwrap()
     }
 
     #[test]
@@ -1157,5 +1185,41 @@ mod tests {
         let expected_output = local_dt.format("%Y-%m-%dT%H:%M:%S").to_string();
 
         assert_eq!(get_pretty_file_modified_time(timestamp), expected_output);
+    }
+
+    #[test]
+    fn test_filetime_after_year_9999() {
+        // Years after 9999 print as '+11476-08-15T..', wider than 19 columns:
+        // this used to panic with 'capacity overflow'
+        let future = 300_000_000_000;
+        let root = DisplayNode {
+            name: PathBuf::from("fut"),
+            size: future,
+            children: vec![
+                DisplayNode {
+                    name: PathBuf::from("fut/a"),
+                    size: future,
+                    children: vec![],
+                },
+                DisplayNode {
+                    name: PathBuf::from("fut/b"),
+                    size: 0,
+                    children: vec![],
+                },
+            ],
+        };
+        let wide = get_pretty_file_modified_time(future as i64);
+        let narrow = get_pretty_file_modified_time(0);
+        assert!(wide.chars().count() > FILETIME_SHOW_LENGTH);
+        for classic in [true, false] {
+            let mut idd = fake_initial();
+            idd.classic = classic;
+            idd.by_filetime = Some(FileTime::Modified);
+            let s = draw_to_string(idd, &root, false, 80);
+            assert!(s.contains(&wide), "{s}");
+            // The narrower date is padded to line up with the wide ones
+            let pad = " ".repeat(wide.chars().count() - narrow.chars().count());
+            assert!(s.contains(&format!("{pad}{narrow} ")), "{s}");
+        }
     }
 }
