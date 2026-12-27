@@ -47,7 +47,7 @@ pub fn test_soft_sym_link() {
     let mut cmd = cargo_bin_cmd!("dust");
     // Mac test runners create long filenames in tmp directories
     let output = cmd
-        .args(["-p", "-c", "-s", "-w", "999", dir_s])
+        .args(["--classic", "-p", "-c", "-s", "-w", "999", dir_s])
         .unwrap()
         .stdout;
 
@@ -74,7 +74,10 @@ pub fn test_hard_sym_link() {
 
     let mut cmd = cargo_bin_cmd!("dust");
     // Mac test runners create long filenames in tmp directories
-    let output = cmd.args(["-p", "-c", "-w", "999", dir_s]).unwrap().stdout;
+    let output = cmd
+        .args(["--classic", "-p", "-c", "-w", "999", dir_s])
+        .unwrap()
+        .stdout;
 
     // The link should not appear in the output because multiple inodes are now ordered
     // then filtered.
@@ -152,6 +155,7 @@ pub fn test_recursive_sym_link() {
 
     let mut cmd = cargo_bin_cmd!("dust");
     let output = cmd
+        .arg("--classic")
         .arg("-p")
         .arg("-c")
         .arg("-r")

@@ -60,10 +60,18 @@ fn initialize() {
 }
 
 fn run_cmd<T: AsRef<OsStr>>(command_args: &[T]) -> Output {
+    // The expected outputs in this file are in the original (classic) format
+    run_cmd_styled(command_args, true)
+}
+
+fn run_cmd_styled<T: AsRef<OsStr>>(command_args: &[T], classic: bool) -> Output {
     initialize();
     let mut to_run = cargo_bin_cmd!("dust");
     // Hide progress bar
     to_run.arg("-P");
+    if classic {
+        to_run.arg("--classic");
+    }
     for p in command_args {
         to_run.arg(p);
     }
@@ -71,7 +79,15 @@ fn run_cmd<T: AsRef<OsStr>>(command_args: &[T]) -> Output {
 }
 
 fn exact_stdout_test<T: AsRef<OsStr>>(command_args: &[T], valid_stdout: Vec<String>) {
-    let to_run = run_cmd(command_args);
+    exact_stdout_test_styled(command_args, valid_stdout, true)
+}
+
+fn exact_stdout_test_styled<T: AsRef<OsStr>>(
+    command_args: &[T],
+    valid_stdout: Vec<String>,
+    classic: bool,
+) {
+    let to_run = run_cmd_styled(command_args, classic);
 
     let stdout_output = str::from_utf8(&to_run.stdout).unwrap().to_owned();
     let will_fail = valid_stdout.iter().any(|i| stdout_output.contains(i));
@@ -324,4 +340,123 @@ pub fn test_permission_flag() {
         UNREADABLE_DIR_PATH
     );
     exact_stderr_test(&command_args, permission_msg);
+}
+
+// The modern (default) look: rounded tree corners, eighth-block bars with a
+// track, a one-decimal percent below 10% and a header line above the tree.
+// Same layouts as the classic outputs above.
+
+#[cfg_attr(target_os = "windows", ignore)]
+#[test]
+pub fn test_modern_main_basic() {
+    exact_stdout_test_styled(&["-c", "-B", "/tmp/test_dir/"], modern_main_output(), false);
+}
+
+#[cfg_attr(target_os = "windows", ignore)]
+#[test]
+pub fn test_modern_header() {
+    let output = run_cmd_styled(&["-c", "/tmp/test_dir/"], false);
+    let stdout = str::from_utf8(&output.stdout).unwrap();
+    let first_line = stdout.lines().next().unwrap();
+    assert!(
+        first_line.starts_with("path /tmp/test_dir/  total "),
+        "{stdout}"
+    );
+
+    // No header with --skip-total or --classic
+    for flag in ["--skip-total", "--classic"] {
+        let output = run_cmd_styled(&["-c", flag, "/tmp/test_dir/"], false);
+        let stdout = str::from_utf8(&output.stdout).unwrap();
+        assert!(!stdout.contains("path "), "{stdout}");
+        assert!(!stdout.contains("total "), "{stdout}");
+    }
+}
+
+fn modern_main_output() -> Vec<String> {
+    let mac_and_some_linux = r#"
+  0B     ╭── a_file      ────────────────────────────────────────────────  0.0%
+4.0Ki     ├── hello_file  ████████████████████████████████████████████████  100%
+4.0Ki   ╭─┴ many          ████████████████████████████████████████████████  100%
+4.0Ki ╭─┴ test_dir        ████████████████████████████████████████████████  100%
+"#
+    .trim()
+    .to_string();
+
+    let ubuntu = r#"
+   0B     ╭── a_file      ────────────────────────────────────────────────  0.0%
+4.0Ki     ├── hello_file  ────────────────────────────────████████████████   33%
+8.0Ki   ╭─┴ many          ────────────────████████████████████████████████   67%
+ 12Ki ╭─┴ test_dir        ████████████████████████████████████████████████  100%
+"#
+    .trim()
+    .to_string();
+
+    let large_block = r#"
+ 0B     ╭── a_file      ──────────────────────────────────────────────────  0.0%
+64K     ├── hello_file  ██████████████████████████████████████████████████  100%
+64K   ╭─┴ many          ██████████████████████████████████████████████████  100%
+64K ╭─┴ test_dir        ██████████████████████████████████████████████████  100%
+"#
+    .trim()
+    .to_string();
+
+    vec![mac_and_some_linux, ubuntu, large_block]
+}
+
+#[cfg_attr(target_os = "windows", ignore)]
+#[test]
+pub fn test_modern_unicode_directories() {
+    exact_stdout_test_styled(
+        &["-c", "/tmp/test_dir_unicode"],
+        modern_unicode_dir(),
+        false,
+    );
+}
+
+fn modern_unicode_dir() -> Vec<String> {
+    // Wide characters take two columns: the bars must still line up
+    let ubuntu = "
+   0B   ╭── ラウトは難しいです！.japan  ──────────────────────────────────  0.0%
+   0B   ├── 👩.unicode                  ──────────────────────────────────  0.0%
+4.0Ki ╭─┴ test_dir_unicode              ██████████████████████████████████  100%
+    "
+    .trim()
+    .into();
+
+    let mac_and_some_linux = "
+0B   ╭── ラウトは難しいです！.japan  ─────────────────────────────────────  0.0%
+0B   ├── 👩.unicode                  ─────────────────────────────────────  0.0%
+0B ╭─┴ test_dir_unicode              ─────────────────────────────────────  0.0%
+    "
+    .trim()
+    .into();
+
+    let large_block = "
+  0B   ╭── ラウトは難しいです！.japan  ───────────────────────────────────  0.0%
+  0B   ├── 👩.unicode                  ───────────────────────────────────  0.0%
+ 64K ╭─┴ test_dir_unicode              ███████████████████████████████████  100%
+    "
+    .trim()
+    .into();
+
+    vec![mac_and_some_linux, ubuntu, large_block]
+}
+
+#[cfg_attr(target_os = "windows", ignore)]
+#[test]
+pub fn test_modern_no_bars_tree() {
+    // Long names are trimmed and nested connectors keep their alignment
+    let output = run_cmd_styled(&["-c", "/tmp/test_dir2"], false);
+    let stdout = str::from_utf8(&output.stdout).unwrap();
+    assert!(
+        stdout.contains("   ╭── long_dir_name_what_a_very_long_dir_name_what_happens_when_this_go"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("   │ ╭── hello\n"), "{stdout}");
+    assert!(stdout.contains("   ├─┴ dir_substring\n"), "{stdout}");
+    assert!(stdout.contains(" ╭─┴ test_dir2\n"), "{stdout}");
+    // Every line fits in the default 80 columns
+    for line in stdout.lines() {
+        assert!(line.chars().count() <= 80, "{line}");
+    }
 }

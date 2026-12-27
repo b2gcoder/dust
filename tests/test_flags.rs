@@ -96,7 +96,7 @@ fn test_json_output_with_non_utf8_file_name() {
 // We can at least test the file names are there
 #[test]
 pub fn test_basic_output() {
-    let output = build_command(vec!["tests/test_dir/"]);
+    let output = build_command(vec!["--classic", "tests/test_dir/"]);
 
     assert!(output.contains(" ┌─┴ "));
     assert!(output.contains("test_dir "));
@@ -118,7 +118,7 @@ pub fn test_output_no_bars_means_no_excess_spaces() {
 
 #[test]
 pub fn test_reverse_flag() {
-    let output = build_command(vec!["-r", "-c", "tests/test_dir/"]);
+    let output = build_command(vec!["--classic", "-r", "-c", "tests/test_dir/"]);
     assert!(output.contains(" └─┬ test_dir "));
     assert!(output.contains("  └─┬ many "));
     assert!(output.contains("    ├── hello_file"));
@@ -150,7 +150,7 @@ pub fn test_threads_flag_works() {
 pub fn test_d_flag_works_and_still_recurses_down() {
     // We had a bug where running with '-d 1' would stop at the first directory and the code
     // would fail to recurse down
-    let output = build_command(vec!["-d", "1", "-f", "-c", "tests/test_dir2/"]);
+    let output = build_command(vec!["--classic", "-d", "1", "-f", "-c", "tests/test_dir2/"]);
     assert!(output.contains("1   ┌── dir"));
     assert!(output.contains("4 ┌─┴ test_dir2"));
 }
@@ -312,12 +312,17 @@ pub fn test_with_bad_param() {
 #[test]
 pub fn test_hidden_flag() {
     // Check we can see the hidden file normally
-    let output = build_command(vec!["-c", "tests/test_dir_hidden_entries/"]);
+    let output = build_command(vec!["--classic", "-c", "tests/test_dir_hidden_entries/"]);
     assert!(output.contains(".hidden_file"));
     assert!(output.contains("┌─┴ test_dir_hidden_entries"));
 
     // Check that adding the '-h' flag causes us to not see hidden files
-    let output = build_command(vec!["-c", "-i", "tests/test_dir_hidden_entries/"]);
+    let output = build_command(vec![
+        "--classic",
+        "-c",
+        "-i",
+        "tests/test_dir_hidden_entries/",
+    ]);
     assert!(!output.contains(".hidden_file"));
     assert!(output.contains("┌── test_dir_hidden_entries"));
 }
@@ -325,7 +330,7 @@ pub fn test_hidden_flag() {
 #[test]
 pub fn test_number_of_files() {
     // Check we can see the hidden file normally
-    let output = build_command(vec!["-c", "-f", "tests/test_dir"]);
+    let output = build_command(vec!["--classic", "-c", "-f", "tests/test_dir"]);
     assert!(output.contains("1     ┌── a_file "));
     assert!(output.contains("1     ├── hello_file"));
     assert!(output.contains("2   ┌─┴ many"));
@@ -335,7 +340,7 @@ pub fn test_number_of_files() {
 #[test]
 pub fn test_show_files_by_type() {
     // Check we can list files by type
-    let output = build_command(vec!["-c", "-t", "tests"]);
+    let output = build_command(vec!["--classic", "-c", "-t", "tests"]);
     assert!(output.contains(" .unicode"));
     assert!(output.contains(" .japan"));
     assert!(output.contains(" .rs"));
@@ -383,7 +388,7 @@ pub fn test_output_screen_reader() {
 #[test]
 pub fn test_show_files_by_regex_match_lots() {
     // Check we can see '.rs' files in the tests directory
-    let output = build_command(vec!["-c", "-e", "\\.rs$", "tests"]);
+    let output = build_command(vec!["--classic", "-c", "-e", "\\.rs$", "tests"]);
     assert!(output.contains(" ┌─┴ tests"));
     assert!(!output.contains("0B ┌── tests"));
     assert!(!output.contains("0B ┌─┴ tests"));
@@ -392,7 +397,7 @@ pub fn test_show_files_by_regex_match_lots() {
 #[test]
 pub fn test_show_files_by_regex_match_nothing() {
     // Check there are no files named: '.match_nothing' in the tests directory
-    let output = build_command(vec!["-c", "-e", "match_nothing$", "tests"]);
+    let output = build_command(vec!["--classic", "-c", "-e", "match_nothing$", "tests"]);
     assert!(output.contains("0B ┌── tests"));
 }
 
@@ -415,16 +420,23 @@ pub fn test_show_files_by_regex_match_multiple() {
 
 #[test]
 pub fn test_show_files_by_invert_regex() {
-    let output = build_command(vec!["-c", "-f", "-v", "e", "tests/test_dir2"]);
+    let output = build_command(vec!["--classic", "-c", "-f", "-v", "e", "tests/test_dir2"]);
     // There are 0 files without 'e' in the name
     assert!(output.contains("0 ┌── test_dir2"));
 
-    let output = build_command(vec!["-c", "-f", "-v", "a", "tests/test_dir2"]);
+    let output = build_command(vec!["--classic", "-c", "-f", "-v", "a", "tests/test_dir2"]);
     // There are 2 files without 'a' in the name
     assert!(output.contains("2 ┌─┴ test_dir2"));
 
     // There are 4 files in the test_dir2 hierarchy
-    let output = build_command(vec!["-c", "-f", "-v", "match_nothing$", "tests/test_dir2"]);
+    let output = build_command(vec![
+        "--classic",
+        "-c",
+        "-f",
+        "-v",
+        "match_nothing$",
+        "tests/test_dir2",
+    ]);
     assert!(output.contains("4 ┌─┴ test_dir2"));
 }
 
@@ -457,7 +469,7 @@ pub fn test_no_color() {
 
 #[test]
 pub fn test_force_color() {
-    let output = build_command(vec!["-C"]);
+    let output = build_command(vec!["--classic", "-C"]);
     // Red is 31
     assert!(output.contains("\x1B[31m"));
     assert!(output.contains("\x1B[0m"));
@@ -530,11 +542,14 @@ pub fn test_handle_duplicate_names() {
         "tests/test_dir_matching/andy/dup_name",
         "ci",
     ]);
-    assert!(output.contains("andy"));
-    assert!(output.contains("dave"));
-    assert!(output.contains("ci"));
-    assert!(output.contains("dup_name"));
-    assert!(!output.contains("test_dir_matching"));
+    // The header line lists the paths as given: check only the tree below it
+    let (header, tree) = output.split_once('\n').unwrap();
+    assert!(header.starts_with("paths "), "{output}");
+    assert!(tree.contains("andy"));
+    assert!(tree.contains("dave"));
+    assert!(tree.contains("ci"));
+    assert!(tree.contains("dup_name"));
+    assert!(!tree.contains("test_dir_matching"));
 }
 
 #[test]
@@ -677,4 +692,187 @@ pub fn test_shared_blocks_counts_reflinks_once() {
 
     // The clone is free; the partial clone costs only its rewritten block
     assert_eq!(counted_thrice - counted_once, 2 * file_size - 4096);
+}
+
+fn build_command_with_env<T: AsRef<OsStr>>(command_args: Vec<T>, env: &[(&str, &str)]) -> String {
+    let mut cmd = cargo_bin_cmd!("dust");
+    cmd.arg("-P");
+    cmd.env_remove("NO_COLOR");
+    cmd.env_remove("COLORTERM");
+    cmd.env_remove("TERM");
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    for p in command_args {
+        cmd.arg(p);
+    }
+    let finished = &cmd.unwrap();
+    assert_eq!(str::from_utf8(&finished.stderr).unwrap(), "");
+    str::from_utf8(&finished.stdout).unwrap().into()
+}
+
+#[test]
+pub fn test_modern_basic_output() {
+    let output = build_command(vec!["-c", "tests/test_dir/"]);
+    assert!(
+        output.starts_with("path tests/test_dir/  total "),
+        "{output}"
+    );
+    assert!(output.contains(" ╭─┴ test_dir "), "{output}");
+    assert!(output.contains("   ╭─┴ many "), "{output}");
+    assert!(output.contains("     ├── hello_file "), "{output}");
+    assert!(output.contains("     ╭── a_file "), "{output}");
+    assert!(output.contains("100%\n"), "{output}");
+    // No classic bar decorations
+    assert!(!output.contains('┌'), "{output}");
+    for block in ['▓', '▒', '░'] {
+        assert!(!output.contains(block), "{output}");
+    }
+}
+
+#[test]
+pub fn test_modern_reverse_flag() {
+    let output = build_command(vec!["-r", "-c", "tests/test_dir/"]);
+    assert!(output.contains(" ╰─┬ test_dir "), "{output}");
+    assert!(output.contains("   ╰─┬ many "), "{output}");
+    assert!(output.contains("     ├── hello_file"), "{output}");
+    assert!(output.contains("     ╰── a_file "), "{output}");
+}
+
+#[test]
+pub fn test_modern_number_of_files() {
+    let output = build_command(vec!["-c", "-f", "tests/test_dir"]);
+    assert!(
+        output.contains("path tests/test_dir  total 2\n"),
+        "{output}"
+    );
+    assert!(output.contains("1     ╭── a_file "), "{output}");
+    assert!(output.contains("2 ╭─┴ test_dir"), "{output}");
+}
+
+#[test]
+pub fn test_modern_no_color_is_plain_text() {
+    let output =
+        build_command_with_env(vec!["-c", "tests/test_dir/"], &[("COLORTERM", "truecolor")]);
+    assert!(!output.contains('\x1B'), "{output:?}");
+}
+
+#[test]
+pub fn test_modern_no_color_env() {
+    let output = build_command_with_env(
+        vec!["tests/test_dir/"],
+        &[("NO_COLOR", "1"), ("COLORTERM", "truecolor")],
+    );
+    assert!(!output.contains('\x1B'), "{output:?}");
+}
+
+#[test]
+pub fn test_modern_no_header_for_screen_reader_or_json() {
+    let output = build_command(vec!["-R", "-c", "tests/test_dir/"]);
+    assert!(!output.contains("total"), "{output}");
+    let output = build_command(vec!["-j", "tests/test_dir/"]);
+    assert!(!output.contains("path "), "{output}");
+    let _: serde_json::Value = serde_json::from_str(&output).unwrap();
+}
+
+#[test]
+pub fn test_modern_force_color_levels() {
+    // Biggest entry is bold, unit suffixes are dim
+    let basic = build_command_with_env(vec!["-C", "tests/test_dir/"], &[("TERM", "xterm")]);
+    assert!(basic.contains("\x1B[1m"), "{basic:?}");
+    assert!(basic.contains("\x1B[2m"), "{basic:?}");
+    assert!(!basic.contains("38;5;"), "{basic:?}");
+    assert!(!basic.contains("38;2;"), "{basic:?}");
+
+    let fixed =
+        build_command_with_env(vec!["-C", "tests/test_dir/"], &[("TERM", "xterm-256color")]);
+    assert!(fixed.contains("38;5;"), "{fixed:?}");
+    assert!(!fixed.contains("38;2;"), "{fixed:?}");
+
+    let truecolor = build_command_with_env(
+        vec!["-C", "tests/test_dir/"],
+        &[("TERM", "xterm-256color"), ("COLORTERM", "truecolor")],
+    );
+    assert!(truecolor.contains("38;2;"), "{truecolor:?}");
+}
+
+#[test]
+pub fn test_modern_theme_mono() {
+    let output = build_command_with_env(
+        vec!["-C", "--theme", "mono", "tests/test_dir/"],
+        &[("COLORTERM", "truecolor")],
+    );
+    assert!(output.contains("\x1B[1m"), "{output:?}");
+    assert!(!output.contains("38;"), "{output:?}");
+    // Mono only has bold and dim
+    for code in ["\x1B[3", "\x1B[4", "\x1B[9"] {
+        assert!(!output.contains(code), "{output:?}");
+    }
+}
+
+#[test]
+pub fn test_modern_theme_from_config() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config.toml");
+    std::fs::write(&config, "theme = \"mono\"\n").unwrap();
+    let output = build_command_with_env(
+        vec![
+            "-C",
+            "--config",
+            config.to_str().unwrap(),
+            "tests/test_dir/",
+        ],
+        &[("COLORTERM", "truecolor")],
+    );
+    assert!(!output.contains("38;"), "{output:?}");
+
+    std::fs::write(&config, "classic = true\n").unwrap();
+    let output = build_command_with_env(
+        vec![
+            "-c",
+            "--config",
+            config.to_str().unwrap(),
+            "tests/test_dir/",
+        ],
+        &[],
+    );
+    assert!(output.contains("┌─┴ test_dir"), "{output}");
+    assert!(!output.contains("total"), "{output}");
+}
+
+#[test]
+pub fn test_modern_dim_changes_bar_colors() {
+    let env = [("COLORTERM", "truecolor")];
+    let normal = build_command_with_env(vec!["-C", "tests/test_dir/"], &env);
+    let dim = build_command_with_env(vec!["-C", "--dim", "tests/test_dir/"], &env);
+    assert_ne!(normal, dim);
+}
+
+#[test]
+pub fn test_modern_narrow_and_wide_widths() {
+    for width in ["30", "40", "60", "120", "250"] {
+        let output = build_command(vec![
+            "-c",
+            "-w",
+            width,
+            "tests/test_dir_unicode",
+            "tests/test_dir2",
+        ]);
+        let width: usize = width.parse().unwrap();
+        for line in output.lines() {
+            // Every char in these test names is 1 or 2 columns wide;
+            // the japanese and emoji ones are 2.
+            let cols: usize = line
+                .chars()
+                .map(|c| {
+                    if c == '👩' || ('\u{3000}'..='\u{ffef}').contains(&c) {
+                        2
+                    } else {
+                        1
+                    }
+                })
+                .sum();
+            assert!(cols <= width, "{cols} > {width}: {line}");
+        }
+    }
 }
