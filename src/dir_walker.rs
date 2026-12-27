@@ -177,6 +177,7 @@ pub fn walk_it(dirs: HashSet<PathBuf>, walk_data: &WalkData) -> Vec<Node> {
 }
 
 // Remove files which have the same inode, we don't want to double count them.
+// This applies to apparent size (`-s`) too, matching GNU `du -b`.
 // Likewise, under `--shared-blocks`, subtract the blocks a file shares with a
 // file already counted (clones); the first file visited owns them.
 fn clean_inodes(
@@ -186,8 +187,7 @@ fn clean_inodes(
     shared: &SharedMap,
     walk_data: &WalkData,
 ) -> Option<Node> {
-    if !walk_data.use_apparent_size
-        && let Some(id) = x.inode_device
+    if let Some(id) = x.inode_device
         && !inodes.insert(id)
     {
         return None;
@@ -814,21 +814,21 @@ mod tests {
 
     #[test]
     #[allow(clippy::redundant_clone)]
-    fn test_should_not_ignore_files_if_using_apparent_size() {
+    fn test_should_ignore_duplicate_inodes_with_apparent_size() {
         let mut inodes = FxHashSet::default();
         let mut counted = CountedShared::default();
         let shared = SharedMap::default();
         let n = create_node();
         let walkdata = create_walker(true);
 
-        // If using apparent size we include Nodes, even if duplicate inodes
+        // Like `du -b`, apparent size counts each inode (hard link) once.
         assert_eq!(
             clean_inodes(n.clone(), &mut inodes, &mut counted, &shared, &walkdata),
             Some(n.clone())
         );
         assert_eq!(
             clean_inodes(n.clone(), &mut inodes, &mut counted, &shared, &walkdata),
-            Some(n.clone())
+            None
         );
     }
 

@@ -184,6 +184,6 @@ Dust simply Does The Right Thing when handling lots of small files & directories
 
 Tools like ncdu & baobab, give you a view of directory sizes but you have no idea where the largest files are. For example directory A could have a size larger than directory B, but in fact the largest file is in B and not A. Finding this out via these other tools is not trivial whereas Dust will show the large file clearly in the tree hierarchy 
 
-Dust will not count hard links multiple times (unless you want to `-s`).
+Dust will not count hard links multiple times, with or without `-s` (like `du`).
 
 Typing `dust -n 90` will show you your 90 largest entries. `-n` is not quite like `head -n` or `tail -n`, dust is intelligent and chooses the largest entries

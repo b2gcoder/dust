@@ -1,0 +1,68 @@
+// Regression tests for walker bugs: hard links under `-s`, `-L` cycles,
+// symlinks under `-L -f`, overlapping roots and so on.
+#![cfg(target_family = "unix")]
+
+use assert_cmd::cargo_bin_cmd;
+use serde_json::Value;
+use std::fs;
+use std::path::Path;
+use tempfile::TempDir;
+
+// Runs dust in `cwd` and returns (stdout, stderr).
+fn run_in(cwd: &Path, args: &[&str]) -> (String, String) {
+    let mut cmd = cargo_bin_cmd!("dust");
+    let out = cmd
+        .current_dir(cwd)
+        .args(["-P", "-c"])
+        .args(args)
+        .timeout(std::time::Duration::from_secs(30))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "dust {:?} failed: {:?}", args, out);
+    (
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+fn run_json(cwd: &Path, args: &[&str]) -> Value {
+    let mut all = vec!["-j"];
+    all.extend_from_slice(args);
+    let (stdout, _) = run_in(cwd, &all);
+    serde_json::from_str(&stdout).unwrap_or_else(|e| panic!("bad json {e}: {stdout}"))
+}
+
+// Finds the node called `name` anywhere in the JSON tree.
+fn find<'a>(v: &'a Value, name: &str) -> Option<&'a Value> {
+    if v["name"] == name {
+        return Some(v);
+    }
+    v["children"]
+        .as_array()?
+        .iter()
+        .find_map(|c| find(c, name))
+}
+
+fn size_of(v: &Value, name: &str) -> String {
+    find(v, name)
+        .unwrap_or_else(|| panic!("{name} not in {v}"))["size"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+#[test]
+fn test_apparent_size_counts_hard_links_once() {
+    let dir = TempDir::new().unwrap();
+    let hl = dir.path().join("HL");
+    fs::create_dir(&hl).unwrap();
+    fs::write(hl.join("a"), vec![7u8; 100_000]).unwrap();
+    fs::hard_link(hl.join("a"), hl.join("b")).unwrap();
+    let dir_size = fs::metadata(&hl).unwrap().len();
+
+    let v = run_json(dir.path(), &["-s", "-o", "b", "HL"]);
+    // Like `du -sb`: the inode counted once, plus the directory itself.
+    assert_eq!(size_of(&v, "HL"), format!("{}B", 100_000 + dir_size));
+    let kids = v["children"].as_array().unwrap();
+    assert_eq!(kids.len(), 1, "only one of the links is kept: {v}");
+}
