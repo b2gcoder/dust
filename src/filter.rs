@@ -18,6 +18,8 @@ pub struct AggregateData {
     pub depth: usize,
     pub using_a_filter: bool,
     pub short_paths: bool,
+    /// Symlinks to directories are walked as directories (-L)
+    pub follow_links: bool,
 }
 
 pub fn get_biggest(
@@ -77,8 +79,10 @@ pub fn fill_remaining_lines<'a>(
         match line {
             Some(line) => {
                 // If we are not doing only_file OR if we are doing
-                // only_file and it has no children (ie is a file not a dir)
-                if !display_data.only_file || line.children.is_empty() {
+                // only_file and it is a file (not a dir, even an empty one)
+                if !display_data.only_file
+                    || (line.children.is_empty() && !is_dir(line, display_data.follow_links))
+                {
                     allowed_nodes.insert(line.name.as_path(), line);
                 }
                 if !keep_collapsed.contains(&line.name) {
@@ -94,6 +98,18 @@ pub fn fill_remaining_lines<'a>(
     } else {
         recursive_rebuilder(&allowed_nodes, root)
     }
+}
+
+/// If a node is a directory. The tree does not record it, so this asks the
+/// file system: a symlink to a directory only counts with -L, as only then is
+/// it walked as one.
+fn is_dir(node: &Node, follow_links: bool) -> bool {
+    let metadata = if follow_links {
+        std::fs::metadata(&node.name)
+    } else {
+        std::fs::symlink_metadata(&node.name)
+    };
+    metadata.map(|m| m.is_dir()).unwrap_or(false)
 }
 
 fn add_children<'a>(

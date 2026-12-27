@@ -435,6 +435,25 @@ pub fn test_show_files_only() {
 }
 
 #[test]
+pub fn test_show_files_only_leaves_out_empty_dirs() {
+    // -F used to list empty directories, as they have no children
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("emptydir")).unwrap();
+    std::fs::create_dir(dir.path().join("d2")).unwrap();
+    std::fs::write(dir.path().join("d2").join("file"), [7u8; 5000]).unwrap();
+    for style in ["--classic", "--theme=default"] {
+        let output = build_command(vec![
+            OsStr::new("-c"),
+            OsStr::new(style),
+            OsStr::new("-F"),
+            dir.path().as_os_str(),
+        ]);
+        assert!(output.contains("── file"), "{output}");
+        assert!(!output.contains("emptydir"), "{output}");
+    }
+}
+
+#[test]
 pub fn test_output_skip_total() {
     let output = build_command(vec![
         "--skip-total",
